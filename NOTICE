@@ -1,0 +1,45 @@
+PlayForge - third-party notices
+===============================
+
+PlayForge itself is MIT licensed (see LICENSE). It plays media through
+libmpv, which ships beside PlayForge.exe as a separate, replaceable library
+(libmpv-2.dll). PlayForge loads it at run time and does not contain any of
+its code.
+
+libmpv (mpv)
+------------
+Copyright (C) the mpv developers. https://mpv.io
+libmpv-2.dll in this package was built with -Dgpl=false and is licensed under
+the GNU Lesser General Public License, version 2.1 or later (LGPL-2.1+).
+
+FFmpeg
+------
+Copyright (C) the FFmpeg developers. https://ffmpeg.org
+Built into libmpv-2.dll as an LGPL build (no GPL or non-free components),
+licensed under the GNU Lesser General Public License, version 2.1 or later.
+
+Other libraries inside libmpv-2.dll include libass, libplacebo, FreeType,
+HarfBuzz, FriBidi, Fontconfig, dav1d, libbluray, uchardet, Little CMS,
+libarchive, LuaJIT, zlib and others, each under its own permissive or LGPL
+licence.
+
+Source code
+-----------
+The exact build used is the "mpv-dev-lgpl-x86_64-20261205-git-2a106158fb"
+release of https://github.com/zhongfly/mpv-winbuild (mpv v0.42.0-255-g2a106158f,
+FFmpeg N-129564-g66ebd818e). The complete corresponding source code is
+available from:
+  https://github.com/zhongfly/mpv-winbuild/releases
+  https://github.com/mpv-player/mpv
+  https://git.ffmpeg.org/ffmpeg.git
+If you cannot obtain the source this way, open an issue at
+https://github.com/zheerkhalid/playforge and it will be provided.
+
+You may replace libmpv-2.dll with any compatible (LGPL) build of your own;
+PlayForge loads whatever libmpv-2.dll sits next to PlayForge.exe or in its
+"mpv" sub-folder.
+
+The full text of the GNU LGPL 2.1 is available at
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+PlayForge is not affiliated with MPC-HC, MPC-BE or the mpv project.

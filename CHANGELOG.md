@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to PlayForge are listed here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-12-06
+
+First release.
+
+### Added
+- **Playback on libmpv** (LGPL build, loaded at run time from `libmpv-2.dll`): every format FFmpeg reads, hardware decoding with safe fallback, `gpu-next` rendering, HDR tone mapping, ICC profiles, scaling, debanding and smooth motion.
+- **Classic layout** in native Win32: menu bar (File, View, Play, Navigate, Favorites, Help), seek bar with chapter ticks and A-B markers, control bar with a volume wedge (amber above 100%), status bar with state, details and a click-to-switch elapsed / remaining time.
+- **Docked panels**: Playlist, Navigation (chapters), Information, Statistics (live) and Subtitles; resizable with splitters.
+- **Views**: Minimal, Compact and Normal; caption and menu toggle; full screen on a chosen monitor with the menu and controls hidden and shown when the mouse reaches the bottom; the logo screen when idle.
+- **178 commands** with classic default keys, mouse actions and media keys. The **Keys** page finds conflicts, resets one or all bindings, and captures any key combination.
+- **Options tree** with 18 pages (Player, Formats, Keys, Logo, Web Interface, Screenshots, Playback, Output, Shaders, Full Screen, Subtitles, Default Style, Audio, Decoder, OSD, Miscellaneous, Advanced). OK / Cancel / Apply; export, import and reset; settings in one JSON file in `%APPDATA%\PlayForge`, or next to the EXE in portable mode.
+- **Playlist**: shuffle, repeat file or playlist, M3U / M3U8 / PLS load and save, sort, drag and drop, the rest of a folder added automatically, DVD and Blu-ray folders, URLs.
+- **Resume** where you stopped in each file, **recent files**, searchable **history**, **favorites** with positions.
+- **Video**: zoom and auto-zoom, pan, aspect ratio and crop presets, rotate and flip, deinterlace, colour controls, frame step forward and back, A-B repeat, speed with pitch correction, screenshots (PNG, JPEG, WebP, clipboard), always-on-top modes, snapping to screen edges.
+- **GLSL shaders**: five included (sharpen, vibrance, grayscale, night warm, vignette) and any mpv user shader.
+- **Subtitles** through libass, which shapes Kurdish, Arabic and other right-to-left scripts; secondary subtitles; style, size, position, delay and encoding.
+- **Audio**: tracks, delay, boost to 1000%, normalising, output device, downmix, exclusive mode.
+- **Windows integration**: media keys, the Windows media controls (SMTC), taskbar progress and Previous / Play-Pause / Next buttons in the taskbar preview, a single player window that takes files from Explorer, an optional **per-user file association** with a preview (dry run) of every registry change and a full undo.
+- **Web remote**: a phone-friendly page and JSON API; off by default, this PC only unless the network is allowed, then protected by an access token; cross-site requests are refused.
+- **Properties** window, Go To (time or frame), Open URL (with `yt-dlp` for web pages), About and licences.
+- `--demo` (generated media, settings untouched), `--demo --screenshot`, `--selftest` (34 end-to-end checks on generated media) and `--assoc-dry-run`.
+- Installer (file types off by default), portable ZIP and the bare EXE.
+
+[1.0.0]: https://github.com/zheerkhalid/playforge/releases/tag/v1.0.0
