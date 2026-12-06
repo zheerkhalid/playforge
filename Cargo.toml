@@ -1,6 +1,6 @@
 [package]
 name = "playforge"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "PlayForge - a classic, fast Windows media player powered by libmpv"
 authors = ["Zheer Khalid (https://zheer.dev)"]

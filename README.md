@@ -14,7 +14,7 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-E02F7A?style=for-the-badge" />
   <img alt="Commands" src="https://img.shields.io/badge/commands-178-FF8A3D?style=for-the-badge" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-22%20%2B%2034%20self--test-2EA44F?style=for-the-badge" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-28%20%2B%2036%20self--test-2EA44F?style=for-the-badge" />
 </p>
 
 <p>
@@ -179,7 +179,7 @@ cargo build --release
 The logo and icon are drawn in code at build time (`build.rs` with tiny-skia) and embedded with version info. The C runtime is linked statically. libmpv is loaded at run time (`LoadLibrary`), so the EXE has no link-time dependency on it.
 
 - `cargo test` runs 22 unit tests: key parsing and conflicts, settings, playlists (M3U / PLS / disc folders), history and resume, the association plan (HKCU only, fully reversible), time parsing, and the web remote's host, origin and token checks.
-- `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 34 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the playlist, Stop and Close, every menu, default keys and the association plan.
+- `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 36 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the playlist, Stop and Close, a hostile playlist (self-including, cyclic, unsafe protocols, broken files), a long run of unplayable files, every menu, default keys and the association plan.
 - `PlayForge.exe --demo` plays the same generated media (it needs FFmpeg on `PATH`, or falls back to mpv's built-in test pattern). `--demo --screenshot out.png --view panels` saves the window as a PNG; the README screenshots were made this way.
 - `PlayForge.exe --assoc-dry-run` prints every registry change file associations would make, without writing anything.
 - `scripts\package.ps1` builds the release EXE, the portable ZIP and the installer into `dist\` (it honours `CARGO_TARGET_DIR`).

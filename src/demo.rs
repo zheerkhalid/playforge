@@ -233,14 +233,16 @@ fn screenshot_step(a: &mut App, out: &Path) {
         }
         1 if since > Duration::from_millis(2200) => {
             s.shot_phase = 2;
-            if view == "options" || view == "keys" {
+            if view == "options" || view == "keys" || view.starts_with("options:") {
                 let h = a.hwnd;
                 // The dialog runs its own loop; this timer keeps firing inside it.
                 unsafe {
                     SetTimer(h, TIMER_DEMO, 250, None);
                 }
                 s.shot_phase = 3;
-                crate::options::show(a, Some(if view == "keys" { "Keys" } else { "Player" }));
+                // "options:Audio" opens that page (any name from the options tree).
+                let page = if view == "keys" { "Keys" } else { view.strip_prefix("options:").unwrap_or("Player") };
+                crate::options::show(a, Some(page));
                 // Back from the dialog (closed by phase 3).
                 exit_after_capture(a);
                 return;

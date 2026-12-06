@@ -443,19 +443,37 @@ impl App {
     pub fn refresh_playlist_panel(&mut self) {
         let Some(p) = self.panels.iter().find(|p| p.kind == PanelKind::Playlist) else { return };
         let (list, hwnd) = (p.list, p.hwnd);
-        unsafe {
-            SendMessageW(list, WM_SETREDRAW, WPARAM(0), LPARAM(0));
+        let mark = |i: usize, cur: Option<usize>| if cur == Some(i) { format!("▶ {}", i + 1) } else { (i + 1).to_string() };
+        let cur = self.pl.current;
+        match self.pl_shown {
+            // Same entries: only the "playing" mark moves (no rebuild of a long list
+            // each time a file starts or fails).
+            Some((gen, old)) if gen == self.pl.gen && lv_count(list) as usize == self.pl.len() => {
+                if old == cur {
+                    return;
+                }
+                for i in [old, cur].into_iter().flatten() {
+                    if i < self.pl.len() {
+                        lv_set(list, i as i32, 0, &mark(i, cur));
+                    }
+                }
+            }
+            _ => {
+                unsafe {
+                    SendMessageW(list, WM_SETREDRAW, WPARAM(0), LPARAM(0));
+                }
+                lv_clear(list);
+                for (i, e) in self.pl.entries.iter().enumerate() {
+                    let len = e.duration.map(|d| fmt_time(d, false)).unwrap_or_default();
+                    lv_insert(list, i as i32, &[&mark(i, cur), &e.display(), &len]);
+                }
+                unsafe {
+                    SendMessageW(list, WM_SETREDRAW, WPARAM(1), LPARAM(0));
+                }
+            }
         }
-        lv_clear(list);
-        for (i, e) in self.pl.entries.iter().enumerate() {
-            let mark = if self.pl.current == Some(i) { format!("▶ {}", i + 1) } else { (i + 1).to_string() };
-            let len = e.duration.map(|d| fmt_time(d, false)).unwrap_or_default();
-            lv_insert(list, i as i32, &[&mark, &e.display(), &len]);
-        }
-        unsafe {
-            SendMessageW(list, WM_SETREDRAW, WPARAM(1), LPARAM(0));
-        }
-        if let Some(c) = self.pl.current {
+        self.pl_shown = Some((self.pl.gen, cur));
+        if let Some(c) = cur {
             lv_select(list, c as i32, true);
         }
         invalidate(hwnd);

@@ -115,8 +115,34 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// Most bytes read for one request (request line, headers and body).
+const MAX_REQUEST: u64 = 16 * 1024;
+/// A client gets this long to send its whole request.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+
+/// A reader that fails once its deadline has passed, so a client dribbling a
+/// byte every few seconds cannot hold the (single) server thread forever.
+struct Deadline<R> {
+    inner: R,
+    until: std::time::Instant,
+}
+
+impl<R: Read> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if std::time::Instant::now() >= self.until {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request too slow"));
+        }
+        self.inner.read(buf)
+    }
+}
+
 fn parse(stream: &mut TcpStream) -> Option<Request> {
-    let mut r = BufReader::new(stream.try_clone().ok()?);
+    read_request(stream.try_clone().ok()?, std::time::Instant::now() + REQUEST_DEADLINE)
+}
+
+fn read_request<R: Read>(src: R, until: std::time::Instant) -> Option<Request> {
+    // Bounded in size and time: an endless header line must not eat all memory.
+    let mut r = BufReader::new(Deadline { inner: src, until }.take(MAX_REQUEST));
     let mut line = String::new();
     r.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
@@ -128,6 +154,10 @@ fn parse(stream: &mut TcpStream) -> Option<Request> {
         let mut h = String::new();
         if r.read_line(&mut h).ok()? == 0 {
             break;
+        }
+        if !h.ends_with('\n') {
+            // Cut off by the size or time limit.
+            return None;
         }
         let h = h.trim_end();
         if h.is_empty() {
@@ -320,6 +350,33 @@ mod tests {
     }
 
     #[test]
+    fn requests_are_bounded_in_size_and_time() {
+        use std::time::Instant;
+        let far = Instant::now() + Duration::from_secs(60);
+        // An endless header line: cut off at MAX_REQUEST instead of growing forever.
+        let endless = (&b"GET / HTTP/1.1\r\nX-Big: "[..]).chain(std::io::repeat(b'a'));
+        let t0 = Instant::now();
+        assert!(read_request(endless, far).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        // A client dribbling bytes is dropped at the deadline.
+        struct Slow;
+        impl Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(10));
+                buf[0] = b'a';
+                Ok(1)
+            }
+        }
+        let t0 = Instant::now();
+        assert!(read_request(Slow, Instant::now() + Duration::from_millis(200)).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        // A normal request still parses.
+        let ok = read_request(&b"POST /api/command?name=play.stop HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 0\r\n\r\n"[..], far).expect("parsed");
+        assert_eq!((ok.method.as_str(), ok.path.as_str()), ("POST", "/api/command"));
+        assert_eq!(ok.query, vec![("name".to_string(), "play.stop".to_string())]);
+    }
+
+    #[test]
     fn serves_page_and_refuses_bad_requests() {
         let port = 23590 + (std::process::id() % 1000) as u16;
         let srv = WebServer::start(HWND::default(), port, false, "").expect("start");
@@ -338,6 +395,27 @@ mod tests {
         assert!(csrf.starts_with("HTTP/1.1 403"));
         let unknown = get(&format!("POST /api/command?name=nope HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"));
         assert!(unknown.starts_with("HTTP/1.1 404"));
+        // An endless header line is cut off (no unbounded memory) and the server
+        // keeps answering afterwards.
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = s.write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Big: ").as_bytes());
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut sent = 0usize;
+            while sent < 8 * 1024 * 1024 {
+                if s.write_all(&chunk).is_err() {
+                    break;
+                }
+                sent += chunk.len();
+            }
+        }
+        // A client that sends nothing is dropped after the deadline.
+        let idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let t0 = std::time::Instant::now();
+        let page = get(&format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        assert!(page.starts_with("HTTP/1.1 200"), "server still answers");
+        assert!(t0.elapsed() < Duration::from_secs(9), "an idle client held the server for {:?}", t0.elapsed());
+        drop(idle);
         srv.stop();
         // LAN mode without a token is refused outright.
         assert!(WebServer::start(HWND::default(), port + 1, true, "").is_err());

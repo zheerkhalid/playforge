@@ -512,6 +512,48 @@ fn steps() -> Vec<Step> {
             timeout_ms: 3000,
         },
         Step {
+            name: "hostile playlist: self-include, cycles, unsafe protocols, broken files",
+            act: |a, _| {
+                let d = run().dir.clone();
+                let _ = std::fs::write(d.join("broken.mkv"), vec![0x1Au8; 4096]);
+                let _ = std::fs::write(d.join("inner.m3u"), "hostile.m3u\ndemo-bars.mp4\n");
+                let _ = std::fs::write(d.join("hostile.m3u"), "#EXTM3U\nhostile.m3u\nav://lavfi:testsrc\nedl://demo-film.mkv,0,1\nlavfi://anullsrc\nbroken.mkv\nmissing.mkv\ninner.m3u\ndemo-tone.mka\n");
+                a.open_paths(&[d.join("hostile.m3u").to_string_lossy().to_string()]);
+            },
+            check: |a, _| {
+                let names: Vec<String> = a.pl.entries.iter().map(|e| e.display()).collect();
+                if names != ["broken.mkv", "missing.mkv", "demo-bars.mp4", "demo-tone.mka"] {
+                    return Err(format!("playlist {names:?}"));
+                }
+                // The two broken entries are skipped; the first good one plays.
+                ends(a, "demo-bars.mp4")?;
+                if a.st.loaded { Ok(()) } else { Err("not loaded yet".into()) }
+            },
+            timeout_ms: 15000,
+        },
+        Step {
+            name: "a long run of unplayable files stops skipping",
+            act: |a, _| {
+                let d = run().dir.clone();
+                let mut text = String::new();
+                for i in 0..crate::player::MAX_ERROR_STREAK + 10 {
+                    text.push_str(&format!("gone-{i}.mkv\n"));
+                }
+                text.push_str("demo-tone.mka\n");
+                let _ = std::fs::write(d.join("dead.m3u"), text);
+                a.open_paths(&[d.join("dead.m3u").to_string_lossy().to_string()]);
+            },
+            check: |a, _| {
+                let want = crate::player::MAX_ERROR_STREAK as usize - 1;
+                if a.error_streak == crate::player::MAX_ERROR_STREAK && a.pl.current == Some(want) && !a.st.loaded {
+                    Ok(())
+                } else {
+                    Err(format!("streak {} at entry {:?}, loaded {}", a.error_streak, a.pl.current, a.st.loaded))
+                }
+            },
+            timeout_ms: 20000,
+        },
+        Step {
             name: "every menu fills (including dynamic ones)",
             act: noop,
             check: |a, _| {

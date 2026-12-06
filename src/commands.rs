@@ -215,6 +215,17 @@ commands! {
     About = "help.about", "About PlayForge...", [], "", "";
 }
 
+/// Commands that open a window of their own (file pickers, dialogs, the menu).
+/// While one is already open they are ignored: they can still arrive then from
+/// the web remote, the taskbar, media keys or another process.
+pub fn opens_dialog(cmd: Cmd) -> bool {
+    use Cmd::*;
+    matches!(
+        cmd,
+        QuickOpen | OpenFile | AddFiles | OpenFolder | OpenDisc | OpenUrl | SavePlaylist | LoadSubtitle | LoadAudio | SaveImage | Properties | ShadersSelect | PlayerMenu | History | Options | SubStyle | GoTo | FavAdd | FavOrganize | HelpKeys | HelpLicenses | About
+    )
+}
+
 pub fn def(cmd: Cmd) -> &'static CmdDef {
     &COMMANDS[cmd as usize]
 }
@@ -259,5 +270,15 @@ mod tests {
             assert!(!group(d.cmd).is_empty());
         }
         assert!(COMMANDS.len() > 150);
+    }
+
+    #[test]
+    fn dialog_commands_are_known() {
+        for c in [Cmd::Options, Cmd::OpenFile, Cmd::About, Cmd::GoTo, Cmd::HelpKeys, Cmd::SubStyle] {
+            assert!(opens_dialog(c), "{}", def(c).name);
+        }
+        for c in [Cmd::PlayPause, Cmd::Stop, Cmd::Next, Cmd::VolumeUp, Cmd::Exit, Cmd::Fullscreen] {
+            assert!(!opens_dialog(c), "{}", def(c).name);
+        }
     }
 }

@@ -42,6 +42,9 @@ unsafe extern "C" fn wakeup(data: *mut std::ffi::c_void) {
     let _ = PostMessageW(hwnd, WM_MPV, WPARAM(0), LPARAM(0));
 }
 
+/// Files in a row that may fail to open before the playlist stops skipping ahead.
+pub const MAX_ERROR_STREAK: u32 = 25;
+
 fn yes(b: bool) -> String {
     if b { "yes" } else { "no" }.to_string()
 }
@@ -79,6 +82,11 @@ impl App {
             ("load-commands", "no".into()),
             ("load-auto-profiles", "no".into()),
             ("load-stats-overlay", "yes".into()),
+            // No user scripts, and no IPC socket another process could drive mpv through.
+            ("load-scripts", "no".into()),
+            ("input-ipc-server", "".into()),
+            // Entries inside playlists mpv opens itself must not use unsafe protocols.
+            ("load-unsafe-playlists", "no".into()),
             ("terminal", "no".into()),
             ("config", "no".into()),
             ("osd-bar", "yes".into()),
@@ -303,6 +311,7 @@ impl App {
             return;
         }
         let single_local = paths.len() == 1 && Path::new(&paths[0]).is_file() && playlist::is_media(&paths[0]);
+        self.error_streak = 0;
         self.store_position();
         self.pl.clear();
         self.add_paths(paths, true);
@@ -315,9 +324,7 @@ impl App {
                 if sibs.len() > 1 {
                     let target = paths[0].to_lowercase();
                     self.pl.clear();
-                    for f in &sibs {
-                        self.pl.add(f);
-                    }
+                    self.pl.extend(sibs.iter().map(|f| Entry::new(f)));
                     let idx = self.pl.entries.iter().position(|e| e.path.to_lowercase() == target).unwrap_or(0);
                     self.refresh_playlist_panel();
                     self.play_index(idx);
@@ -339,21 +346,13 @@ impl App {
             let path = Path::new(p);
             if path.is_dir() {
                 if let Some(items) = playlist::disc_folder_items(path, self.has_bluray()) {
-                    for f in items {
-                        self.pl.add(&f);
-                    }
+                    self.pl.extend(items.iter().map(|f| Entry::new(f)));
                     continue;
                 }
-                for f in playlist::scan_folder(path, true) {
-                    self.pl.add(&f);
-                }
-            } else if playlist::is_playlist_file(p) {
-                match playlist::load_playlist_file(path) {
-                    Ok(items) => {
-                        for (f, t) in items {
-                            self.pl.add_entry(Entry { path: f, title: t, duration: None });
-                        }
-                    }
+                self.pl.extend(playlist::scan_folder(path, true).iter().map(|f| Entry::new(f)));
+            } else if playlist::is_playlist_file(p) && !playlist::is_url(p) {
+                match playlist::load_playlist_tree(path) {
+                    Ok(items) => self.pl.extend(items.into_iter().map(|(f, t)| Entry { path: f, title: t, duration: None })),
                     Err(e) => self.set_status_msg(&format!("Cannot read playlist: {e}")),
                 }
             } else if playlist::is_subtitle(p) && self.st.loaded {
@@ -494,8 +493,12 @@ impl App {
                     self.st.loaded = false;
                     self.set_status_msg(&msg);
                     invalidate(self.video);
-                    // Skip to the next entry, like a playlist should.
-                    if let Some(next) = self.pl.next_index(false) {
+                    // Skip to the next entry, like a playlist should, but not forever:
+                    // a playlist of thousands of missing files would keep the player busy.
+                    self.error_streak += 1;
+                    if self.error_streak >= MAX_ERROR_STREAK {
+                        self.set_status_msg(&format!("Stopped: {MAX_ERROR_STREAK} files in a row could not be played"));
+                    } else if let Some(next) = self.pl.next_index(false) {
                         if Some(next) != self.pl.current {
                             self.play_index(next);
                         }
@@ -520,6 +523,7 @@ impl App {
     }
 
     fn on_file_loaded(&mut self) {
+        self.error_streak = 0;
         self.st.opening = false;
         self.st.loaded = true;
         self.st.eof = false;
@@ -537,8 +541,9 @@ impl App {
         let (path, title, dur) = (self.st.path.clone(), self.st.title.clone(), self.st.dur);
         if let Some(c) = self.pl.current {
             if let Some(e) = self.pl.entries.get_mut(c) {
-                if dur > 0.0 {
+                if dur > 0.0 && e.duration != Some(dur) {
                     e.duration = Some(dur);
+                    self.pl.touched();
                 }
             }
         }

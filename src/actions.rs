@@ -418,7 +418,17 @@ impl App {
         self.exec(cmd);
     }
 
+    /// True while a modal window (dialog, file picker, message box) owns the player.
+    pub fn modal_open(&self) -> bool {
+        !self.hwnd.is_invalid() && unsafe { !windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(self.hwnd).as_bool() }
+    }
+
     pub fn exec(&mut self, cmd: Cmd) {
+        // A second dialog on top of an open one (say Options from the web remote
+        // while Options is open) would run inside the first one's message loop.
+        if commands::opens_dialog(cmd) && (self.modal_open() || crate::options::is_open()) {
+            return;
+        }
         self.last_cmd = Some((cmd, Instant::now()));
         use Cmd::*;
         let small = self.s.jump_small_ms as f64 / 1000.0;

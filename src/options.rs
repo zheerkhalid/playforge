@@ -387,7 +387,23 @@ const ID_APPLY: i32 = 51;
 const ID_TITLE: i32 = 52;
 
 /// Opens the Options dialog, optionally on a named page ("Keys", "Shaders"...).
+/// True while the Options dialog is open.
+pub fn is_open() -> bool {
+    unsafe { !STATE.is_null() }
+}
+
 pub fn show(a: &mut App, start: Option<&str>) {
+    // One Options dialog at a time: its state is global, and a nested one would
+    // clear it when it closes, leaving the outer dialog with nothing to read.
+    if is_open() {
+        let dlg = st().dlg;
+        if !dlg.is_invalid() {
+            unsafe {
+                let _ = SetForegroundWindow(dlg);
+            }
+        }
+        return;
+    }
     register();
     let pages = pages();
     let start_idx = start.and_then(|n| pages.iter().position(|p| p.name == n)).unwrap_or(0);

@@ -3,6 +3,26 @@
 All notable changes to PlayForge are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-06
+
+### Security
+- **Playlists can no longer hand mpv unsafe protocols.** Entries such as `av://lavfi:...`, `lavfi://`, `edl://`, `memory://` or `fd://` inside an .m3u / .m3u8 / .pls file are dropped (only local files and network, disc and `ytdl://` addresses are kept). mpv's own `load-unsafe-playlists`, `load-scripts` and `input-ipc-server` are now set explicitly to off as well.
+- **Web remote: requests are bounded.** A request may be at most 16 KB and must arrive within 5 seconds, so a client on the network can no longer make the player grow its memory without limit with an endless header line, or hold the remote by sending a byte every few seconds.
+- **No second dialog on top of an open one.** Commands that open a window (Options, Open, About, Go To...) are ignored while a dialog is open. Before, the web remote, the taskbar buttons or media keys could open a second Options dialog inside the first, which left the first one without its state.
+
+### Fixed
+- A playlist with a very large number of entries (300 000) froze the player: each entry reshuffled the whole list. Entries are now added in one step, and one playlist file adds at most 100 000 entries (files over 32 MB are refused).
+- Playlists that include other playlists are now expanded in place; a playlist that lists itself or two playlists that include each other no longer play nothing.
+- A run of files that cannot be opened no longer keeps the player busy skipping through thousands of entries: it stops after 25 in a row and says so.
+- The playlist panel is no longer rebuilt from scratch every time a file starts; only the "now playing" mark moves.
+- Files sent from Explorer to the running player are opened after the hand-over is answered, so a slow folder scan can no longer make the second process give up and open another window.
+- Settings saved with a byte-order mark (Notepad, PowerShell) were silently reset to the defaults and overwritten on exit. They are read now, and an unreadable settings file is kept as `PlayForge.json.bad`.
+- One damaged entry in `history.json` (or a BOM) no longer loses the whole history and every resume position; impossible positions are ignored.
+
+### Added
+- `--view options:<page>` captures any page of the Options tree.
+- Self-test: 36 checks (a hostile playlist and a long run of unplayable files).
+
 ## [1.0.0] - 2026-12-06
 
 First release.
@@ -26,4 +46,5 @@ First release.
 - `--demo` (generated media, settings untouched), `--demo --screenshot`, `--selftest` (34 end-to-end checks on generated media) and `--assoc-dry-run`.
 - Installer (file types off by default), portable ZIP and the bare EXE.
 
+[1.0.1]: https://github.com/zheerkhalid/playforge/releases/tag/v1.0.1
 [1.0.0]: https://github.com/zheerkhalid/playforge/releases/tag/v1.0.0

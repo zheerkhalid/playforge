@@ -40,7 +40,30 @@ impl History {
     }
 
     pub fn load() -> History {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(Self::path()).map(|t| Self::from_json(&t)).unwrap_or_default()
+    }
+
+    /// Reads history JSON leniently: a BOM, a damaged entry or an impossible
+    /// position loses only that entry, never the whole history.
+    pub fn from_json(text: &str) -> History {
+        let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+        let list = v.get("entries").and_then(|e| e.as_array()).cloned().unwrap_or_default();
+        let mut entries: Vec<HistEntry> = list
+            .into_iter()
+            .filter_map(|e| serde_json::from_value::<HistEntry>(e).ok())
+            .filter(|e| !e.path.is_empty())
+            .map(|mut e| {
+                if !e.position.is_finite() || e.position < 0.0 {
+                    e.position = 0.0;
+                }
+                if !e.duration.is_finite() || e.duration < 0.0 {
+                    e.duration = 0.0;
+                }
+                e
+            })
+            .collect();
+        entries.truncate(MAX_ENTRIES);
+        History { entries, dirty: false }
     }
 
     pub fn save(&mut self) {
@@ -80,6 +103,9 @@ impl History {
     /// Stores the position to resume from. Positions near the start or the end
     /// are stored as 0 (start over next time).
     pub fn set_position(&mut self, path: &str, pos: f64, duration: f64, min_secs: f64) {
+        // NaN would be written as null and make the whole file unreadable.
+        let pos = if pos.is_finite() { pos } else { 0.0 };
+        let duration = if duration.is_finite() { duration } else { 0.0 };
         let keep = pos >= min_secs.max(1.0) && (duration <= 0.0 || pos < duration - 10.0_f64.max(duration * 0.02));
         let p = if keep { pos } else { 0.0 };
         if let Some(e) = self.entries.iter_mut().find(|e| same(&e.path, path)) {
@@ -133,5 +159,28 @@ mod tests {
         assert_eq!(h.entries[0].path, "C:\\a.mkv");
         assert_eq!(h.entries[0].plays, 2);
         assert_eq!(h.entries[0].title, "A");
+    }
+
+    #[test]
+    fn damaged_history_keeps_the_good_entries() {
+        let mut h = History::default();
+        h.touch("C:\\a.mkv", "A");
+        h.set_position("C:\\a.mkv", 300.0, 3600.0, 60.0);
+        // A NaN position must not poison the file (serde writes NaN as null).
+        h.touch("C:\\nan.mkv", "N");
+        h.set_position("C:\\nan.mkv", f64::NAN, f64::NAN, 60.0);
+        let text = serde_json::to_string(&h).unwrap();
+        let back = History::from_json(&format!("\u{feff}{text}"));
+        assert_eq!(back.entries.len(), 2);
+        assert_eq!(back.resume_position("C:\\a.mkv"), Some(300.0));
+        // One bad entry (wrong type, negative position) loses only itself.
+        let text = r#"{"entries":[{"path":"C:\\ok.mkv","position":120.5,"duration":600},{"path":"C:\\bad.mkv","position":"x"},{"path":"C:\\neg.mkv","position":-5},42]}"#;
+        let back = History::from_json(text);
+        assert_eq!(back.entries.len(), 2);
+        assert_eq!(back.resume_position("C:\\ok.mkv"), Some(120.5));
+        assert_eq!(back.resume_position("C:\\neg.mkv"), None);
+        // Garbage or a truncated file gives an empty history, not a crash.
+        assert!(History::from_json("{\"entries\":[{\"path\":\"C:").entries.is_empty());
+        assert!(History::from_json("\0\0garbage").entries.is_empty());
     }
 }

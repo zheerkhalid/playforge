@@ -22,6 +22,7 @@ pub const WM_MPV: u32 = WM_APP + 1;
 pub const WM_SMTC: u32 = WM_APP + 2;
 pub const WM_REMOTE: u32 = WM_APP + 3;
 pub const WM_TASKBAR_CREATED_FALLBACK: u32 = WM_APP + 4;
+pub const WM_OPEN_PENDING: u32 = WM_APP + 5;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_SAVE: usize = 2;
@@ -207,6 +208,12 @@ pub struct App {
     pub mpv_window: HWND,
     pub layout_busy: bool,
     pub ignore_size: bool,
+    /// What the playlist panel shows: (playlist generation, current entry).
+    pub pl_shown: Option<(u64, Option<usize>)>,
+    /// Files handed over by another PlayForge process, opened from the message loop.
+    pub pending_open: Vec<(bool, Vec<String>)>,
+    /// Files in a row that failed to open; auto-advance stops at `MAX_ERROR_STREAK`.
+    pub error_streak: u32,
 }
 
 static mut APP_PTR: *mut App = std::ptr::null_mut();
@@ -335,6 +342,9 @@ impl App {
             mpv_window: HWND::default(),
             layout_busy: false,
             ignore_size: false,
+            pl_shown: None,
+            pending_open: Vec::new(),
+            error_streak: 0,
         });
         unsafe { APP_PTR = Box::into_raw(a) };
         let a = app();
@@ -351,9 +361,7 @@ impl App {
             }
         } else if a.s.remember_playlist && !a.s.last_playlist.is_empty() {
             let items = a.s.last_playlist.clone();
-            for p in &items {
-                a.pl.add(p);
-            }
+            a.pl.extend(items.iter().map(|p| crate::playlist::Entry::new(p)));
             a.pl.current = Some(a.s.last_playlist_index.min(items.len() - 1));
             a.refresh_playlist_panel();
         }
@@ -1117,6 +1125,16 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             a.on_remote(wp.0, lp.0);
             LRESULT(0)
         }
+        WM_OPEN_PENDING => {
+            for (add, lines) in std::mem::take(&mut a.pending_open) {
+                if add {
+                    a.add_paths(&lines, false);
+                } else {
+                    a.open_paths(&lines);
+                }
+            }
+            LRESULT(0)
+        }
         WM_APPCOMMAND => {
             let code = ((lp.0 >> 16) as u32) & 0x0fff;
             if let Some(cmd) = a.km.by_app(code) {
@@ -1160,11 +1178,11 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     lines.remove(0);
                 }
                 if !lines.is_empty() {
-                    if add || a.s.enqueue_from_explorer {
-                        a.add_paths(&lines, false);
-                    } else {
-                        a.open_paths(&lines);
-                    }
+                    // Answer at once and open afterwards: scanning a big folder can take
+                    // longer than the sender waits, and a sender that times out starts
+                    // a second player.
+                    a.pending_open.push((add || a.s.enqueue_from_explorer, lines));
+                    let _ = PostMessageW(hwnd, WM_OPEN_PENDING, WPARAM(0), LPARAM(0));
                 }
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);

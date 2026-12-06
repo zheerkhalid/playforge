@@ -42,7 +42,8 @@ Usage: PlayForge.exe [options] [files, folders or URLs]
   --demo                play self-made demo media (does not touch your settings)
   --screenshot <png>    with --demo: capture the window to a PNG and exit
   --view <name>         what to capture: normal, playlist, panels, stats,
-                        minimal, compact, idle, options, keys
+                        minimal, compact, idle, options, keys, or
+                        options:<page> (any page of the Options tree)
   --selftest [folder]   run the built-in playback self-test on generated media
   --assoc-dry-run       print the registry changes file associations would make
   --register-assoc      register PlayForge for video and audio files (your

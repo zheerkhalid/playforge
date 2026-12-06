@@ -440,13 +440,19 @@ impl Settings {
 
     pub fn load_from(path: &Path) -> Settings {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_json(&text).unwrap_or_default(),
+            Ok(text) => Self::from_json(&text).unwrap_or_else(|_| {
+                // Keep the unreadable file: the defaults are saved over it on exit.
+                let _ = std::fs::copy(path, path.with_extension("json.bad"));
+                Settings::default()
+            }),
             Err(_) => Settings::default(),
         }
     }
 
     /// Reads settings JSON, keeping defaults for anything missing.
     pub fn from_json(text: &str) -> Result<Settings, String> {
+        // Editors such as older Notepad and PowerShell 5 save UTF-8 with a BOM.
+        let text = text.trim_start_matches('\u{feff}');
         let mut s: Settings = serde_json::from_str(text).map_err(|e| e.to_string())?;
         s.sanitize();
         Ok(s)
@@ -555,6 +561,14 @@ mod tests {
         let back = Settings::load_from(&p);
         assert_eq!(back.volume, 42.0);
         assert_eq!(back.recent, vec!["c:\\A.MKV".to_string(), "C:\\b.mkv".to_string()]);
+        // Saved with a BOM by another editor: still read, not reset to defaults.
+        let text = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, format!("\u{feff}{text}")).unwrap();
+        assert_eq!(Settings::load_from(&p).volume, 42.0);
+        // Unreadable: defaults, and the damaged file is kept beside it.
+        std::fs::write(&p, "{ broken").unwrap();
+        assert_eq!(Settings::load_from(&p).volume, Settings::default().volume);
+        assert_eq!(std::fs::read_to_string(p.with_extension("json.bad")).unwrap(), "{ broken");
         let _ = std::fs::remove_dir_all(dir);
     }
 

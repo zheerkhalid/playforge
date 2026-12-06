@@ -32,6 +32,35 @@ pub fn is_subtitle(p: &str) -> bool {
     SUB_EXTS.contains(&ext_of(p).as_str()) && ext_of(p) != "txt"
 }
 
+/// The most entries one playlist file (with the playlists it includes) may add.
+pub const MAX_PLAYLIST_ENTRIES: usize = 100_000;
+/// Playlist files larger than this are refused (a real one is a few hundred KB).
+pub const MAX_PLAYLIST_BYTES: u64 = 32 * 1024 * 1024;
+/// How deep playlists may include other playlists.
+pub const MAX_PLAYLIST_DEPTH: usize = 8;
+
+/// Protocols a playlist file may point at. Anything else (`av://`, `lavfi://`,
+/// `edl://`, `memory://`, `fd://`...) is what mpv calls an unsafe playlist entry:
+/// it can build filter graphs or read arbitrary data, so it is dropped.
+const PLAYLIST_SCHEMES: &[&str] = &["http", "https", "rtmp", "rtmps", "rtsp", "rtsps", "rtp", "udp", "mms", "mmsh", "mmst", "srt", "ftp", "smb", "ytdl", "bd", "bluray", "dvd", "file"];
+
+/// The `scheme` of "scheme://..." (lower case), if the text starts with one.
+pub fn url_scheme(p: &str) -> Option<String> {
+    let (scheme, _) = p.trim().split_once("://")?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    // One letter is a drive ("C://x" is a path, not a protocol).
+    (scheme.len() > 1 && first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))).then(|| scheme.to_ascii_lowercase())
+}
+
+/// True when a line from a playlist file may be handed to mpv.
+pub fn playlist_entry_allowed(p: &str) -> bool {
+    match url_scheme(p) {
+        None => true,
+        Some(s) => PLAYLIST_SCHEMES.contains(&s.as_str()),
+    }
+}
+
 pub fn is_url(p: &str) -> bool {
     let l = p.to_ascii_lowercase();
     ["http://", "https://", "rtmp://", "rtsp://", "rtp://", "udp://", "mms://", "srt://", "ftp://", "av://", "bd://", "bluray://", "dvd://", "smb://", "ytdl://"].iter().any(|s| l.starts_with(s))
@@ -106,7 +135,7 @@ pub fn scan_folder(dir: &Path, recursive: bool) -> Vec<String> {
 /// Resolves a playlist line relative to the playlist's folder.
 fn resolve(base: &Path, line: &str) -> String {
     let l = line.trim();
-    if is_url(l) {
+    if is_url(l) || url_scheme(l).is_some_and(|s| s != "file") {
         return l.to_string();
     }
     let l = l.strip_prefix("file:///").map(|s| s.replace('/', "\\")).unwrap_or_else(|| l.to_string());
@@ -144,7 +173,12 @@ pub fn parse_playlist(text: &str, base: &Path, ext: &str) -> Vec<(String, Option
         }
         files.sort_by_key(|(n, _)| *n);
         for (n, f) in files {
-            out.push((f, titles.remove(&n)));
+            if out.len() >= MAX_PLAYLIST_ENTRIES {
+                break;
+            }
+            if playlist_entry_allowed(&f) {
+                out.push((f, titles.remove(&n)));
+            }
         }
     } else {
         let mut title: Option<String> = None;
@@ -160,17 +194,62 @@ pub fn parse_playlist(text: &str, base: &Path, ext: &str) -> Vec<(String, Option
             if line.starts_with('#') {
                 continue;
             }
-            out.push((resolve(base, line), title.take()));
+            let entry = (resolve(base, line), title.take());
+            if !playlist_entry_allowed(&entry.0) {
+                continue;
+            }
+            out.push(entry);
+            if out.len() >= MAX_PLAYLIST_ENTRIES {
+                break;
+            }
         }
     }
     out
 }
 
 pub fn load_playlist_file(path: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_PLAYLIST_BYTES {
+        return Err(format!("the file is too large for a playlist ({} MB)", size / (1024 * 1024)));
+    }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
     let base = path.parent().unwrap_or(Path::new("."));
     Ok(parse_playlist(&text, base, &ext_of(&path.to_string_lossy())))
+}
+
+/// Reads a playlist and, in place, the local playlists it includes, so every
+/// entry is a playable item. Cycles (a.m3u -> b.m3u -> a.m3u, or a playlist
+/// listing itself) are skipped, nesting stops at `MAX_PLAYLIST_DEPTH` and the
+/// result is capped at `MAX_PLAYLIST_ENTRIES`.
+pub fn load_playlist_tree(path: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    fn key(p: &Path) -> String {
+        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase()
+    }
+    fn walk(path: &Path, depth: usize, stack: &mut Vec<String>, out: &mut Vec<(String, Option<String>)>) -> Result<(), String> {
+        let items = load_playlist_file(path)?;
+        stack.push(key(path));
+        for (p, t) in items {
+            if out.len() >= MAX_PLAYLIST_ENTRIES {
+                break;
+            }
+            if !is_url(&p) && is_playlist_file(&p) {
+                let inner = Path::new(&p);
+                if depth + 1 >= MAX_PLAYLIST_DEPTH || stack.contains(&key(inner)) || !inner.is_file() {
+                    continue;
+                }
+                // A broken included playlist is skipped; the rest still loads.
+                let _ = walk(inner, depth + 1, stack, out);
+                continue;
+            }
+            out.push((p, t));
+        }
+        stack.pop();
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(path, 0, &mut Vec::new(), &mut out)?;
+    Ok(out)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -203,6 +282,8 @@ pub struct Playlist {
     /// Play order when shuffled (indexes into `entries`).
     order: Vec<usize>,
     seed: u64,
+    /// Bumped by every change to `entries`, so views can tell when to rebuild.
+    pub gen: u64,
 }
 
 impl Playlist {
@@ -217,16 +298,36 @@ impl Playlist {
         self.entries.clear();
         self.current = None;
         self.order.clear();
+        self.gen += 1;
     }
 
     pub fn add(&mut self, path: &str) {
-        self.entries.push(Entry::new(path));
-        self.reshuffle();
+        self.add_entry(Entry::new(path));
     }
 
     pub fn add_entry(&mut self, e: Entry) {
-        self.entries.push(e);
-        self.reshuffle();
+        self.extend(std::iter::once(e));
+    }
+
+    /// Appends many entries with one reshuffle (adding one by one and
+    /// reshuffling each time is quadratic: minutes for a big playlist).
+    pub fn extend(&mut self, items: impl IntoIterator<Item = Entry>) {
+        let start = self.entries.len();
+        self.entries.extend(items);
+        if self.entries.len() == start {
+            return;
+        }
+        self.gen += 1;
+        if self.shuffle {
+            self.reshuffle();
+        } else {
+            self.order.extend(start..self.entries.len());
+        }
+    }
+
+    /// Records a change made directly to `entries` (a duration, a title).
+    pub fn touched(&mut self) {
+        self.gen += 1;
     }
 
     pub fn remove(&mut self, idx: usize) {
@@ -234,6 +335,7 @@ impl Playlist {
             return;
         }
         self.entries.remove(idx);
+        self.gen += 1;
         self.current = match self.current {
             Some(c) if c == idx => None,
             Some(c) if c > idx => Some(c - 1),
@@ -254,6 +356,7 @@ impl Playlist {
         }
         let e = self.entries.remove(idx);
         self.entries.insert(to, e);
+        self.gen += 1;
         if let Some(c) = self.current {
             self.current = Some(if c == idx {
                 to
@@ -272,6 +375,7 @@ impl Playlist {
     pub fn sort_by_name(&mut self) {
         let cur = self.current.map(|c| self.entries[c].path.clone());
         self.entries.sort_by(|a, b| natural_cmp(&a.display(), &b.display()));
+        self.gen += 1;
         self.current = cur.and_then(|p| self.entries.iter().position(|e| e.path == p));
         self.reshuffle();
     }
@@ -470,6 +574,66 @@ mod tests {
         pl.remove(0);
         assert_eq!(pl.current, Some(0));
         assert_eq!(pl.entries[0].path, "f2.mp4");
+    }
+
+    #[test]
+    fn playlists_cannot_smuggle_unsafe_protocols() {
+        let base = Path::new("C:\\Media");
+        let m3u = "av://lavfi:testsrc\nlavfi://anullsrc\nedl://C:/x.mkv,0,5\nmemory://abc\nfd://3\nAV://lavfi:x\nclip.mp4\nhttps://example.com/a.mp4\nfile:///D:/v/b.mkv\nytdl://abc\n";
+        let v: Vec<String> = parse_playlist(m3u, base, "m3u").into_iter().map(|(p, _)| p).collect();
+        assert_eq!(v, vec!["C:\\Media\\clip.mp4", "https://example.com/a.mp4", "D:\\v\\b.mkv", "ytdl://abc"]);
+        let pls = "[playlist]\nFile1=av://lavfi:testsrc\nFile2=a.mp3\n";
+        let v: Vec<String> = parse_playlist(pls, base, "pls").into_iter().map(|(p, _)| p).collect();
+        assert_eq!(v, vec!["C:\\Media\\a.mp3"]);
+        assert_eq!(url_scheme("C://x.mkv"), None);
+        assert_eq!(url_scheme("HTTP://x").as_deref(), Some("http"));
+    }
+
+    #[test]
+    fn nested_and_recursive_playlists() {
+        let dir = std::env::temp_dir().join(format!("pf-nest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        // self.m3u lists itself; a.m3u and b.m3u include each other; outer includes all.
+        std::fs::write(dir.join("self.m3u"), "self.m3u\none.mp4\n").unwrap();
+        std::fs::write(dir.join("a.m3u"), "b.m3u\na.mp4\n").unwrap();
+        std::fs::write(dir.join("b.m3u"), "a.m3u\nb.mp4\n").unwrap();
+        std::fs::write(dir.join("sub").join("inner.pls"), "[playlist]\nFile1=deep.mp4\n").unwrap();
+        std::fs::write(dir.join("outer.m3u8"), "self.m3u\na.m3u\nsub\\inner.pls\nmissing.m3u\nlast.mp4\n").unwrap();
+        let names = |p: &str| -> Vec<String> { load_playlist_tree(&dir.join(p)).unwrap().into_iter().map(|(p, _)| Path::new(&p).file_name().unwrap().to_string_lossy().to_string()).collect() };
+        assert_eq!(names("self.m3u"), vec!["one.mp4"]);
+        assert_eq!(names("a.m3u"), vec!["b.mp4", "a.mp4"]);
+        assert_eq!(names("outer.m3u8"), vec!["one.mp4", "b.mp4", "a.mp4", "deep.mp4", "last.mp4"]);
+        // A huge playlist is capped, and a playlist file that is far too large is refused.
+        let big: String = (0..MAX_PLAYLIST_ENTRIES + 500).map(|i| format!("f{i}.mp4\n")).collect();
+        std::fs::write(dir.join("big.m3u"), big).unwrap();
+        assert_eq!(load_playlist_tree(&dir.join("big.m3u")).unwrap().len(), MAX_PLAYLIST_ENTRIES);
+        let f = std::fs::File::create(dir.join("huge.m3u")).unwrap();
+        f.set_len(MAX_PLAYLIST_BYTES + 1).unwrap();
+        drop(f);
+        assert!(load_playlist_tree(&dir.join("huge.m3u")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adding_many_entries_is_fast() {
+        // One by one used to reshuffle the whole list each time (quadratic).
+        let t0 = std::time::Instant::now();
+        let mut pl = Playlist::default();
+        for i in 0..200_000 {
+            pl.add(&format!("f{i}.mp4"));
+        }
+        pl.set_shuffle(true);
+        pl.extend((0..100_000).map(|i| Entry::new(&format!("g{i}.mp4"))));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{:?}", t0.elapsed());
+        assert_eq!(pl.order.len(), 300_000);
+        let gen = pl.gen;
+        pl.remove(0);
+        assert!(pl.gen > gen);
+        // Unshuffled order stays the entry order.
+        let mut q = Playlist::default();
+        q.extend((0..5).map(|i| Entry::new(&format!("{i}"))));
+        q.add("5");
+        assert_eq!(q.order, vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
