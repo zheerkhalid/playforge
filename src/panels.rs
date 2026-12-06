@@ -226,7 +226,7 @@ pub unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             if kind == PanelKind::Playlist && !a.pl.is_empty() {
                 title = format!("Playlist ({})", a.pl.len());
             }
-            let (fg, dim) = if pal.dark { (pal.text.cr(), pal.text_dim.cr()) } else { (rgb(0x20, 0x20, 0x20), rgb(0x50, 0x50, 0x50)) };
+            let (fg, dim) = if pal.dark || pal.high_contrast { (pal.text.cr(), pal.text_dim.cr()) } else { (rgb(0x20, 0x20, 0x20), rgb(0x50, 0x50, 0x50)) };
             cv.text(&title, tr, a.font_bold, fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             let cr = close_rect(a, r.right);
             cv.text("✕", cr, a.font, dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);

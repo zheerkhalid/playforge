@@ -3,6 +3,16 @@
 All notable changes to PlayForge are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-06
+
+### Fixed
+- **High Contrast is respected.** When Windows' High Contrast is on, PlayForge no longer uses its own dark or light colours: the seek bar, controls, status bar, panel captions, tooltips and key boxes are painted with the system colours (button face and text, window, highlight, grey text), the dark title bar, dark menus and the custom-drawn dark menu bar are turned off, and Windows draws the menus in the High Contrast colours. This applies whatever the Theme setting is. Before, *Follow Windows* could pick the dark theme under High Contrast, and the light theme drew near-black glyphs and status text on a black High Contrast face.
+- Turning High Contrast on or off, or changing the system colours, while PlayForge is open now repaints it at once (`WM_SETTINGCHANGE` for High Contrast and `WM_SYSCOLORCHANGE` are handled, and the latter is passed on to the panel lists). Before, the playlist and other lists kept the old colours until the theme was changed.
+
+### Changed
+- The undocumented uxtheme.dll functions used for dark menus are now cast through named, fully annotated function types (`SetPreferredAppMode`, `AllowDarkModeForWindow`, `FlushMenuThemes`, `RefreshImmersiveColorPolicyState`).
+- Unit tests: 36 (High Contrast always wins over the Theme setting; the High Contrast palette is built only from system colours, including hover, pressed and checked toolbar buttons).
+
 ## [1.1.0] - 2026-12-06
 
 ### Added
@@ -58,5 +68,7 @@ First release.
 - `--demo` (generated media, settings untouched), `--demo --screenshot`, `--selftest` (34 end-to-end checks on generated media) and `--assoc-dry-run`.
 - Installer (file types off by default), portable ZIP and the bare EXE.
 
+[1.1.1]: https://github.com/zheerkhalid/playforge/releases/tag/v1.1.1
+[1.1.0]: https://github.com/zheerkhalid/playforge/releases/tag/v1.1.0
 [1.0.1]: https://github.com/zheerkhalid/playforge/releases/tag/v1.0.1
 [1.0.0]: https://github.com/zheerkhalid/playforge/releases/tag/v1.0.0

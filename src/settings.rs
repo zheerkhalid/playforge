@@ -590,8 +590,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pf-theme-{}", std::process::id()));
         let p = dir.join(FILE_NAME);
         for t in ["dark", "light", "system"] {
-            let mut s = Settings::default();
-            s.theme = t.into();
+            let s = Settings { theme: t.into(), ..Default::default() };
             s.save_to(&p).unwrap();
             assert!(std::fs::read_to_string(&p).unwrap().contains(&format!("\"theme\": \"{t}\"")));
             assert_eq!(Settings::load_from(&p).theme, t);

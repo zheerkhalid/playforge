@@ -667,6 +667,7 @@ unsafe extern "system" fn capture_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             paint_with(hwnd, |cv| {
                 let p = crate::theme::palette();
                 let bg = match (p.dark, focused) {
+                    _ if p.high_contrast => p.edit_bg.sk(),
                     (false, true) => c(0xf2, 0xf7, 0xff),
                     (false, false) => c(0xff, 0xff, 0xff),
                     (true, true) => crate::theme::Rgb::hex(0x323946).sk(),
@@ -674,7 +675,15 @@ unsafe extern "system" fn capture_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 };
                 cv.fill(bg);
                 let r = RECT { left: 6, top: 0, right: cv.w - 4, bottom: cv.h };
-                let (t, col) = if text.is_empty() { (if focused { "Press a key..." } else { "(none)" }.to_string(), if p.dark { p.text_dim.cr() } else { rgb(0x90, 0x90, 0x90) }) } else { (text.clone(), if p.dark { p.text.cr() } else { rgb(0, 0, 0) }) };
+                // High Contrast: window text (and grey text for the hint) on the window colour.
+                let (hint, ink) = if p.high_contrast {
+                    (GetSysColor(COLOR_GRAYTEXT), GetSysColor(COLOR_WINDOWTEXT))
+                } else if p.dark {
+                    (p.text_dim.cr().0, p.text.cr().0)
+                } else {
+                    (rgb(0x90, 0x90, 0x90).0, 0)
+                };
+                let (t, col) = if text.is_empty() { (if focused { "Press a key..." } else { "(none)" }.to_string(), COLORREF(hint)) } else { (text.clone(), COLORREF(ink)) };
                 cv.text(&t, r, font, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             });
             LRESULT(0)

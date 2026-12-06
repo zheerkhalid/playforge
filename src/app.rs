@@ -285,9 +285,7 @@ impl App {
             s.theme = crate::theme::ThemePref::parse(t).as_str().to_string();
         }
         // Before any window exists, so menus and controls start in the right theme.
-        let dark = crate::theme::ThemePref::parse(&s.theme).is_dark(crate::theme::windows_apps_light());
-        crate::theme::set_dark(dark);
-        crate::theme::set_app_mode(dark);
+        crate::theme::activate(&s.theme);
         s.seed_shaders();
         let km = KeyMap::from_overrides(&s.keys);
         let hist = if opts.demo { History::default() } else { History::load() };
@@ -473,11 +471,10 @@ impl App {
     }
 
     /// Applies the Theme setting (or Windows' app mode for Follow Windows) to the
-    /// whole app: title bar, menus, bars, panels and any open dialog.
+    /// whole app: title bar, menus, bars, panels and any open dialog. High
+    /// Contrast overrides it with the system colours.
     pub fn apply_theme(&mut self) {
-        let dark = crate::theme::ThemePref::parse(&self.s.theme).is_dark(crate::theme::windows_apps_light());
-        crate::theme::set_dark(dark);
-        crate::theme::set_app_mode(dark);
+        let dark = crate::theme::activate(&self.s.theme);
         if self.hwnd.is_invalid() {
             return;
         }
@@ -1113,14 +1110,26 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(1)
         }
         WM_SETTINGCHANGE => {
-            // Windows' light/dark app mode changed: follow it when set to.
-            if lp.0 != 0 && windows::core::PCWSTR(lp.0 as *const u16).to_string().map(|t| t == "ImmersiveColorSet").unwrap_or(false) {
+            if wp.0 as u32 == SPI_SETHIGHCONTRAST.0 {
+                // High Contrast on or off: switch to (or away from) the system colours.
+                a.apply_theme();
+            } else if lp.0 != 0 && windows::core::PCWSTR(lp.0 as *const u16).to_string().map(|t| t == "ImmersiveColorSet").unwrap_or(false) {
+                // Windows' light/dark app mode changed: follow it when set to.
                 crate::theme::refresh_policy();
-                if crate::theme::ThemePref::parse(&a.s.theme) == crate::theme::ThemePref::System {
+                if crate::theme::ThemePref::parse(&a.s.theme) == crate::theme::ThemePref::System || crate::theme::windows_high_contrast() != crate::theme::is_high_contrast() {
                     a.apply_theme();
                 }
             }
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_SYSCOLORCHANGE => {
+            // New system colours (High Contrast themes): repaint with them, and
+            // pass the message on to the common controls as Windows asks.
+            for p in &a.panels {
+                let _ = SendMessageW(p.list, WM_SYSCOLORCHANGE, wp, lp);
+            }
+            a.apply_theme();
+            LRESULT(0)
         }
         WM_COMMAND => {
             let id = (wp.0 & 0xffff) as u16;

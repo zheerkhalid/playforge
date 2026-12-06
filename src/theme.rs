@@ -63,6 +63,41 @@ pub fn apps_light_from(value: Option<u32>) -> bool {
     value.map(|v| v != 0).unwrap_or(true)
 }
 
+/// The theme to use: dark only when chosen (or followed from Windows) and
+/// High Contrast is off. High Contrast always wins, so the user's system
+/// colours are used everywhere.
+pub fn resolve(pref: ThemePref, windows_apps_light: bool, high_contrast: bool) -> bool {
+    !high_contrast && pref.is_dark(windows_apps_light)
+}
+
+/// Windows' High Contrast setting (HIGHCONTRASTW; defined here to avoid
+/// pulling in another windows-crate feature for one struct).
+#[repr(C)]
+struct HighContrastW {
+    cb_size: u32,
+    dw_flags: u32,
+    default_scheme: *mut u16,
+}
+
+const HCF_HIGHCONTRASTON: u32 = 0x1;
+
+pub fn windows_high_contrast() -> bool {
+    let mut hc = HighContrastW { cb_size: std::mem::size_of::<HighContrastW>() as u32, dw_flags: 0, default_scheme: std::ptr::null_mut() };
+    let ok = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cb_size, Some(&mut hc as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    ok.is_ok() && hc.dw_flags & HCF_HIGHCONTRASTON != 0
+}
+
+/// Reads the setting, Windows' app mode and High Contrast, and makes the
+/// result current (palette and process-wide menu mode). Returns "dark".
+pub fn activate(pref: &str) -> bool {
+    let hc = windows_high_contrast();
+    set_high_contrast(hc);
+    let dark = resolve(ThemePref::parse(pref), windows_apps_light(), hc);
+    set_dark(dark);
+    set_app_mode(dark);
+    dark
+}
+
 /// HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize, AppsUseLightTheme.
 pub fn windows_apps_light() -> bool {
     use windows::Win32::System::Registry::*;
@@ -76,6 +111,15 @@ pub fn windows_apps_light() -> bool {
 // Current theme (the UI is single-threaded; this is read while painting)
 
 static DARK: AtomicBool = AtomicBool::new(false);
+static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+
+pub fn is_high_contrast() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+pub fn set_high_contrast(on: bool) {
+    HIGH_CONTRAST.store(on, Ordering::Relaxed);
+}
 
 pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
@@ -85,9 +129,13 @@ pub fn set_dark(on: bool) {
     DARK.store(on, Ordering::Relaxed);
 }
 
-/// The palette of the theme in use.
+/// The palette of the theme in use (system colours in High Contrast).
 pub fn palette() -> Palette {
-    Palette::for_theme(is_dark())
+    if is_high_contrast() {
+        Palette::high_contrast()
+    } else {
+        Palette::for_theme(is_dark())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +168,8 @@ impl Rgb {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    /// Built from Windows' High Contrast system colours only.
+    pub high_contrast: bool,
     // Seek bar, controls and status bar
     pub bar_bg: Rgb,
     /// Light edge of the classic 3D look (light theme), top line in dark.
@@ -192,6 +242,7 @@ impl Palette {
         let shadow = Rgb::sys(COLOR_BTNSHADOW);
         Palette {
             dark: false,
+            high_contrast: false,
             bar_bg: face,
             bar_hi: Rgb::sys(COLOR_BTNHIGHLIGHT),
             bar_lo: shadow,
@@ -239,10 +290,71 @@ impl Palette {
         }
     }
 
+    /// High Contrast: nothing but the user's system colours, so every surface
+    /// and glyph keeps the contrast the user chose.
+    pub fn high_contrast() -> Palette {
+        let face = Rgb::sys(COLOR_BTNFACE);
+        let fg = Rgb::sys(COLOR_BTNTEXT);
+        let window = Rgb::sys(COLOR_WINDOW);
+        let hi = Rgb::sys(COLOR_HIGHLIGHT);
+        let hi_text = Rgb::sys(COLOR_HIGHLIGHTTEXT);
+        let gray = Rgb::sys(COLOR_GRAYTEXT);
+        let hot = Rgb::sys(COLOR_HOTLIGHT);
+        Palette {
+            dark: false,
+            high_contrast: true,
+            bar_bg: face,
+            bar_hi: fg,
+            bar_lo: fg,
+            bar_lo2: fg,
+            seek_track: window,
+            seek_border: fg,
+            played_top: hi,
+            played_bottom: hi,
+            ab_section: hot,
+            chapter_mark: fg,
+            thumb: face,
+            thumb_border: fg,
+            separator: fg,
+            ink: fg,
+            ink_checked: hi_text,
+            ink_disabled: gray,
+            wave: fg,
+            mute_x: fg,
+            glyph_stroke: 1.6,
+            btn_radius: 4.0,
+            btn_checked: hi,
+            btn_checked_border: Some(fg),
+            btn_hover: face,
+            btn_hover_border: Some(hi),
+            btn_pressed: face,
+            vol_bg: window,
+            vol_fill: hi,
+            vol_boost: hot,
+            vol_muted: gray,
+            vol_outline: fg,
+            status_bg: face,
+            text: fg,
+            text_dim: fg,
+            window_bg: face,
+            caption_bg: face,
+            list_bg: window,
+            edit_bg: window,
+            conflict: hot,
+            tip_bg: Rgb::sys(COLOR_INFOBK),
+            tip_text: Rgb::sys(COLOR_INFOTEXT),
+            menu_bar: Rgb::sys(COLOR_MENU),
+            menu_hot: hi,
+            menu_text: Rgb::sys(COLOR_MENUTEXT),
+            menu_disabled: gray,
+        }
+    }
+
     /// Style F "Dark bar": charcoal surfaces, white glyphs, white checked buttons.
     pub fn dark() -> Palette {
         Palette {
             dark: true,
+            high_contrast: false,
             bar_bg: Rgb::hex(0x2a2f37),
             bar_hi: Rgb::hex(0x3a404a),
             bar_lo: Rgb::hex(0x4b5260),
@@ -306,15 +418,24 @@ pub fn brush(col: Rgb) -> HBRUSH {
 // ---------------------------------------------------------------------------
 // uxtheme.dll (undocumented, by ordinal) and DWM
 
+/// What GetProcAddress hands back (FARPROC).
+type Farproc = unsafe extern "system" fn() -> isize;
+/// uxtheme 135 (build 18362+): PreferredAppMode SetPreferredAppMode(PreferredAppMode).
+type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+/// uxtheme 133: bool AllowDarkModeForWindow(HWND, bool) (C++ bool: one byte).
+type AllowDarkModeForWindowFn = unsafe extern "system" fn(HWND, u8) -> u8;
+/// uxtheme 136 FlushMenuThemes() and 104 RefreshImmersiveColorPolicyState().
+type VoidFn = unsafe extern "system" fn();
+
 struct UxTheme {
     /// 135: SetPreferredAppMode(mode) on Windows 10 1903 and later.
-    set_preferred_app_mode: Option<unsafe extern "system" fn(i32) -> i32>,
+    set_preferred_app_mode: Option<SetPreferredAppModeFn>,
     /// 133: AllowDarkModeForWindow(hwnd, allow).
-    allow_dark_for_window: Option<unsafe extern "system" fn(HWND, u8) -> u8>,
+    allow_dark_for_window: Option<AllowDarkModeForWindowFn>,
     /// 136: FlushMenuThemes().
-    flush_menu_themes: Option<unsafe extern "system" fn()>,
+    flush_menu_themes: Option<VoidFn>,
     /// 104: RefreshImmersiveColorPolicyState().
-    refresh_policy: Option<unsafe extern "system" fn()>,
+    refresh_policy: Option<VoidFn>,
 }
 
 fn windows_build() -> u32 {
@@ -341,10 +462,10 @@ fn ux() -> &'static UxTheme {
             let Ok(h) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return none };
             let ord = |n: usize| GetProcAddress(h, PCSTR(n as *const u8));
             UxTheme {
-                set_preferred_app_mode: ord(135).map(|f| std::mem::transmute::<_, unsafe extern "system" fn(i32) -> i32>(f)),
-                allow_dark_for_window: ord(133).map(|f| std::mem::transmute::<_, unsafe extern "system" fn(HWND, u8) -> u8>(f)),
-                flush_menu_themes: ord(136).map(|f| std::mem::transmute::<_, unsafe extern "system" fn()>(f)),
-                refresh_policy: ord(104).map(|f| std::mem::transmute::<_, unsafe extern "system" fn()>(f)),
+                set_preferred_app_mode: ord(135).map(|f| std::mem::transmute::<Farproc, SetPreferredAppModeFn>(f)),
+                allow_dark_for_window: ord(133).map(|f| std::mem::transmute::<Farproc, AllowDarkModeForWindowFn>(f)),
+                flush_menu_themes: ord(136).map(|f| std::mem::transmute::<Farproc, VoidFn>(f)),
+                refresh_policy: ord(104).map(|f| std::mem::transmute::<Farproc, VoidFn>(f)),
             }
         }
     })
@@ -355,8 +476,9 @@ pub fn set_app_mode(dark: bool) {
     let u = ux();
     unsafe {
         if let Some(f) = u.set_preferred_app_mode {
-            // 2 = ForceDark, 3 = ForceLight.
-            f(if dark { 2 } else { 3 });
+            // 0 = Default, 2 = ForceDark, 3 = ForceLight. In High Contrast
+            // Windows draws menus in the user's colours: leave them alone.
+            f(app_mode(dark, is_high_contrast()));
         }
         if let Some(f) = u.refresh_policy {
             f();
@@ -364,6 +486,17 @@ pub fn set_app_mode(dark: bool) {
         if let Some(f) = u.flush_menu_themes {
             f();
         }
+    }
+}
+
+/// The PreferredAppMode value for SetPreferredAppMode.
+fn app_mode(dark: bool, high_contrast: bool) -> i32 {
+    if high_contrast {
+        0
+    } else if dark {
+        2
+    } else {
+        3
     }
 }
 
@@ -773,6 +906,58 @@ mod tests {
         assert!(palette().dark);
         set_dark(false);
         assert!(!palette().dark);
+        // High Contrast overrides both (kept in this test: the switches are global).
+        set_high_contrast(true);
+        for dark in [false, true] {
+            set_dark(dark);
+            let p = palette();
+            assert!(p.high_contrast && !p.dark);
+        }
+        set_high_contrast(false);
+        set_dark(false);
+        assert!(!palette().high_contrast);
+    }
+
+    #[test]
+    fn high_contrast_wins() {
+        for pref in [ThemePref::System, ThemePref::Light, ThemePref::Dark] {
+            for light in [true, false] {
+                assert!(!resolve(pref, light, true), "{pref:?} must not be dark in High Contrast");
+                assert_eq!(resolve(pref, light, false), pref.is_dark(light));
+            }
+        }
+        // Menus are left to Windows in High Contrast, forced otherwise.
+        assert_eq!(app_mode(true, true), 0);
+        assert_eq!(app_mode(false, true), 0);
+        assert_eq!(app_mode(true, false), 2);
+        assert_eq!(app_mode(false, false), 3);
+        // Reading the real setting works (whatever it is).
+        let _ = windows_high_contrast();
+        assert_eq!(std::mem::size_of::<HighContrastW>(), 16);
+    }
+
+    #[test]
+    fn high_contrast_palette_is_system_colours() {
+        let p = Palette::high_contrast();
+        let sys = Rgb::sys;
+        assert!(p.high_contrast && !p.dark);
+        // Surfaces and text.
+        for (got, want) in [(p.bar_bg, COLOR_BTNFACE), (p.status_bg, COLOR_BTNFACE), (p.window_bg, COLOR_BTNFACE), (p.caption_bg, COLOR_BTNFACE), (p.text, COLOR_BTNTEXT), (p.text_dim, COLOR_BTNTEXT), (p.list_bg, COLOR_WINDOW), (p.edit_bg, COLOR_WINDOW), (p.tip_bg, COLOR_INFOBK), (p.tip_text, COLOR_INFOTEXT)] {
+            assert_eq!(got, sys(want));
+        }
+        // Glyphs: button text on the face, highlight text on the checked (highlight) face.
+        assert_eq!(p.ink, sys(COLOR_BTNTEXT));
+        assert_eq!(p.ink_disabled, sys(COLOR_GRAYTEXT));
+        assert_eq!((p.btn_checked, p.ink_checked), (sys(COLOR_HIGHLIGHT), sys(COLOR_HIGHLIGHTTEXT)));
+        let (face, ink) = crate::bars::button_style(&p, true, false, false, true);
+        assert_eq!(face.map(|f| f.0), Some(sys(COLOR_BTNFACE)), "hover keeps the face, marks it with a border");
+        assert_eq!(ink.fill, sys(COLOR_BTNTEXT));
+        let (face, ink) = crate::bars::button_style(&p, true, false, true, false);
+        assert_eq!(face.map(|f| f.0), Some(sys(COLOR_BTNFACE)));
+        assert_eq!(ink.fill, sys(COLOR_BTNTEXT));
+        // Seek bar and volume.
+        assert_eq!((p.seek_track, p.played_top, p.played_bottom), (sys(COLOR_WINDOW), sys(COLOR_HIGHLIGHT), sys(COLOR_HIGHLIGHT)));
+        assert_eq!((p.vol_bg, p.vol_fill), (sys(COLOR_WINDOW), sys(COLOR_HIGHLIGHT)));
     }
 
     #[test]
