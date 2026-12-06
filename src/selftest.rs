@@ -461,6 +461,24 @@ fn steps() -> Vec<Step> {
             timeout_ms: 2000,
         },
         Step {
+            name: "dark theme applies live (title bar, lists, bars)",
+            act: |a, _| a.exec(Cmd::ThemeDark),
+            check: |a, _| theme_check(a, true),
+            timeout_ms: 2000,
+        },
+        Step {
+            name: "light theme applies live",
+            act: |a, _| a.exec(Cmd::ThemeLight),
+            check: |a, _| theme_check(a, false),
+            timeout_ms: 2000,
+        },
+        Step {
+            name: "Follow Windows uses the Windows app mode",
+            act: |a, _| a.exec(Cmd::ThemeSystem),
+            check: |a, _| theme_check(a, !crate::theme::windows_apps_light()),
+            timeout_ms: 2000,
+        },
+        Step {
             name: "full screen covers the monitor",
             act: |a, _| a.exec(Cmd::Fullscreen),
             check: |a, _| {
@@ -663,4 +681,24 @@ fn finish(a: &mut App) {
         let _ = KillTimer(a.hwnd, crate::app::TIMER_DEMO);
         let _ = PostMessageW(a.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
     }
+}
+
+/// The theme in use, the main window's title bar and the playlist's colours agree.
+fn theme_check(a: &App, dark: bool) -> Result<(), String> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWINDOWATTRIBUTE};
+    if crate::theme::is_dark() != dark {
+        return Err(format!("theme is dark={}, wanted {dark}", crate::theme::is_dark()));
+    }
+    let mut v = BOOL(0);
+    let ok = unsafe { DwmGetWindowAttribute(a.hwnd, DWMWINDOWATTRIBUTE(20), &mut v as *mut BOOL as *mut _, 4) }.is_ok();
+    if ok && v.as_bool() != dark {
+        return Err(format!("title bar dark={}", v.as_bool()));
+    }
+    let list = a.panels.iter().find(|p| p.kind == crate::app::PanelKind::Playlist).map(|p| p.list).unwrap_or_default();
+    let bk = unsafe { SendMessageW(list, windows::Win32::UI::Controls::LVM_GETBKCOLOR, WPARAM(0), LPARAM(0)).0 as u32 };
+    let want = crate::theme::palette().list_bg.cr().0;
+    if bk != want {
+        return Err(format!("playlist background {bk:06x}, wanted {want:06x}"));
+    }
+    Ok(())
 }

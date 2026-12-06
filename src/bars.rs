@@ -5,22 +5,13 @@
 use crate::app::{app, has_app, App, ID_SEEK, ID_STATUS, ID_TOOLS};
 use crate::commands::Cmd;
 use crate::player::fmt_time;
+use crate::theme::{palette, Palette, Rgb};
 use crate::win::*;
 use tiny_skia::{FillRule, Paint, PathBuilder, Stroke, Transform};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-
-fn sys(idx: SYS_COLOR_INDEX) -> (u8, u8, u8) {
-    let v = unsafe { GetSysColor(idx) };
-    (v as u8, (v >> 8) as u8, (v >> 16) as u8)
-}
-
-fn sysc(idx: SYS_COLOR_INDEX) -> tiny_skia::Color {
-    let (r, g, b) = sys(idx);
-    c(r, g, b)
-}
 
 fn rect_path(x: f32, y: f32, w_: f32, h: f32) -> Option<tiny_skia::Path> {
     tiny_skia::Rect::from_xywh(x, y, w_, h).map(PathBuilder::from_rect)
@@ -46,14 +37,50 @@ fn line(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, col: tiny_skia::Col
 }
 
 /// Classic 3D edge: light top/left, dark bottom/right (or the reverse when sunken).
-fn edge(cv: &mut Canvas, x: f32, y: f32, w_: f32, h: f32, sunken: bool) {
-    let light = sysc(COLOR_BTNHIGHLIGHT);
-    let dark = sysc(COLOR_BTNSHADOW);
+fn edge(cv: &mut Canvas, x: f32, y: f32, w_: f32, h: f32, sunken: bool, p: &Palette) {
+    let (light, dark) = (p.bar_hi.sk(), p.bar_lo.sk());
     let (tl, br) = if sunken { (dark, light) } else { (light, dark) };
     line(cv, x, y + 0.5, x + w_, y + 0.5, tl, 1.0);
     line(cv, x + 0.5, y, x + 0.5, y + h, tl, 1.0);
     line(cv, x, y + h - 0.5, x + w_, y + h - 0.5, br, 1.0);
     line(cv, x + w_ - 0.5, y, x + w_ - 0.5, y + h, br, 1.0);
+}
+
+/// A rectangle with round corners of radius `r`.
+fn round_rect(x: f32, y: f32, w_: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w_ / 2.0).min(h / 2.0).max(0.0);
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w_ - r, y);
+    pb.cubic_to(x + w_ - r + k, y, x + w_, y + r - k, x + w_, y + r);
+    pb.line_to(x + w_, y + h - r);
+    pb.cubic_to(x + w_, y + h - r + k, x + w_ - r + k, y + h, x + w_ - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+fn stroke_path(cv: &mut Canvas, p: &tiny_skia::Path, col: tiny_skia::Color, width: f32) {
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    paint.set_color(col);
+    cv.pixmap().stroke_path(p, &paint, &Stroke { width, ..Stroke::default() }, Transform::identity(), None);
+}
+
+/// A rounded button face with an optional 1 px inset border.
+fn button_face(cv: &mut Canvas, x: f32, y: f32, w_: f32, h: f32, r: f32, fill: Rgb, border: Option<Rgb>) {
+    if let Some(p) = round_rect(x, y, w_, h, r) {
+        fill_path(cv, &p, fill.sk());
+    }
+    if let Some(b) = border {
+        if let Some(p) = round_rect(x + 0.5, y + 0.5, w_ - 1.0, h - 1.0, (r - 0.5).max(0.0)) {
+            stroke_path(cv, &p, b.sk(), 1.0);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -82,25 +109,33 @@ fn seek_x_to_pos(a: &App, x: i32, w_: i32, h: i32) -> f64 {
 }
 
 fn paint_seek(a: &App, cv: &mut Canvas) {
-    cv.fill(sysc(COLOR_BTNFACE));
+    let p = palette();
+    cv.fill(p.bar_bg.sk());
     let (w_, h) = (cv.w, cv.h);
-    line(cv, 0.0, 0.5, w_ as f32, 0.5, sysc(COLOR_BTNHIGHLIGHT), 1.0);
+    if !p.dark {
+        line(cv, 0.0, 0.5, w_ as f32, 0.5, p.bar_hi.sk(), 1.0);
+    }
     let (x0, x1, y, ch) = seek_geometry(a, w_, h);
-    // Channel (sunken groove).
-    cv.fill_rect(x0, y, x1 - x0, ch, c(0xfa, 0xfa, 0xfa));
-    edge(cv, x0 - 1.0, y - 1.0, x1 - x0 + 2.0, ch + 2.0, true);
+    // Channel: a sunken groove (light) or a flat track with a border (dark).
+    if p.dark {
+        cv.fill_rect(x0 - 1.0, y - 1.0, x1 - x0 + 2.0, ch + 2.0, p.seek_border.sk());
+        cv.fill_rect(x0, y, x1 - x0, ch, p.seek_track.sk());
+    } else {
+        cv.fill_rect(x0, y, x1 - x0, ch, p.seek_track.sk());
+        edge(cv, x0 - 1.0, y - 1.0, x1 - x0 + 2.0, ch + 2.0, true, &p);
+    }
     let active = a.st.loaded && a.st.dur > 0.0;
     if active {
         // A-B section.
         if let (Some(ta), Some(tb)) = (a.st.ab_a, a.st.ab_b) {
             let (xa, xb) = (seek_pos_to_x(a, ta, w_, h), seek_pos_to_x(a, tb, w_, h));
-            cv.fill_rect(xa.min(xb), y, (xb - xa).abs(), ch, c(0xff, 0xd8, 0x8a));
+            cv.fill_rect(xa.min(xb), y, (xb - xa).abs(), ch, p.ab_section.sk());
         }
         // Played part.
         let xp = seek_pos_to_x(a, a.st.pos, w_, h);
         if xp > x0 {
             let mut paint = Paint::default();
-            paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, y), tiny_skia::Point::from_xy(0.0, y + ch), vec![tiny_skia::GradientStop::new(0.0, c(0x6a, 0xa8, 0xf0)), tiny_skia::GradientStop::new(1.0, c(0x1f, 0x5f, 0xc8))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap();
+            paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, y), tiny_skia::Point::from_xy(0.0, y + ch), vec![tiny_skia::GradientStop::new(0.0, p.played_top.sk()), tiny_skia::GradientStop::new(1.0, p.played_bottom.sk())], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap();
             if let Some(r) = tiny_skia::Rect::from_xywh(x0, y, xp - x0, ch) {
                 cv.pixmap().fill_rect(r, &paint, Transform::identity(), None);
             }
@@ -109,8 +144,8 @@ fn paint_seek(a: &App, cv: &mut Canvas) {
         for (t, _) in &a.st.chapters {
             if *t > 0.5 {
                 let x = seek_pos_to_x(a, *t, w_, h).round() + 0.5;
-                line(cv, x, y + ch + 1.0, x, y + ch + a.sc(4) as f32, c(0x40, 0x40, 0x40), 1.0);
-                line(cv, x, y - a.sc(3) as f32, x, y - 1.0, c(0x40, 0x40, 0x40), 1.0);
+                line(cv, x, y + ch + 1.0, x, y + ch + a.sc(4) as f32, p.chapter_mark.sk(), 1.0);
+                line(cv, x, y - a.sc(3) as f32, x, y - 1.0, p.chapter_mark.sk(), 1.0);
             }
         }
         // A and B markers.
@@ -122,20 +157,24 @@ fn paint_seek(a: &App, cv: &mut Canvas) {
                 pb.line_to(x + a.sc(4) as f32, 1.0);
                 pb.line_to(x, y - 1.0);
                 pb.close();
-                if let Some(p) = pb.finish() {
-                    fill_path(cv, &p, col);
+                if let Some(path) = pb.finish() {
+                    fill_path(cv, &path, col);
                 }
             }
         }
-        // Thumb: a small raised slider.
+        // Thumb: a small raised slider (light) or a light rounded handle (dark).
         let tw = a.sc(9) as f32;
         let th = (h - a.sc(6)) as f32;
         let tx = (xp - tw / 2.0).round();
         let ty = ((h as f32 - th) / 2.0).round();
-        cv.fill_rect(tx, ty, tw, th, sysc(COLOR_BTNFACE));
-        edge(cv, tx, ty, tw, th, false);
-        line(cv, tx + tw, ty, tx + tw, ty + th + 1.0, sysc(COLOR_3DDKSHADOW), 1.0);
-        line(cv, tx, ty + th, tx + tw + 1.0, ty + th, sysc(COLOR_3DDKSHADOW), 1.0);
+        if p.dark {
+            button_face(cv, tx, ty, tw, th, a.sc(2) as f32, p.thumb, Some(p.thumb_border));
+        } else {
+            cv.fill_rect(tx, ty, tw, th, p.thumb.sk());
+            edge(cv, tx, ty, tw, th, false, &p);
+            line(cv, tx + tw, ty, tx + tw, ty + th + 1.0, p.bar_lo2.sk(), 1.0);
+            line(cv, tx, ty + th, tx + tw + 1.0, ty + th, p.bar_lo2.sk(), 1.0);
+        }
     }
 }
 
@@ -204,8 +243,19 @@ fn btn_checked(a: &App, b: Btn) -> bool {
     }
 }
 
-/// Draws a toolbar glyph centred in a `s`-pixel square at (x, y).
-fn glyph(cv: &mut Canvas, b: Btn, x: f32, y: f32, s: f32, col: tiny_skia::Color, a: &App) {
+/// How a glyph is inked: fill colour, speaker-wave colour, outline width.
+#[derive(Copy, Clone)]
+pub struct Ink {
+    pub fill: Rgb,
+    pub wave: Rgb,
+    /// Outline in 16ths of the glyph box, drawn in the fill colour with round
+    /// joins so the corners come out rounded.
+    pub stroke: f32,
+    pub mute_x: Rgb,
+}
+
+/// Draws a toolbar glyph in a `s`-pixel square at (x, y).
+fn glyph(cv: &mut Canvas, b: Btn, x: f32, y: f32, s: f32, ink: Ink, muted: bool) {
     let u = s / 16.0;
     let mut pb = PathBuilder::new();
     let tri = |pb: &mut PathBuilder, x0: f32, x1: f32, right: bool| {
@@ -263,24 +313,31 @@ fn glyph(cv: &mut Canvas, b: Btn, x: f32, y: f32, s: f32, col: tiny_skia::Color,
         }
     }
     if let Some(p) = pb.finish() {
-        fill_path(cv, &p, col);
+        fill_path(cv, &p, ink.fill.sk());
+        if ink.stroke > 0.0 {
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            paint.set_color(ink.fill.sk());
+            let st = Stroke { width: ink.stroke * u, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+            cv.pixmap().stroke_path(&p, &paint, &st, Transform::identity(), None);
+        }
     }
     if b == Btn::Mute {
         let mut paint = Paint::default();
         paint.anti_alias = true;
-        paint.set_color(col);
         let st = Stroke { width: 1.3 * u, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };
-        if a.st.mute {
+        if muted {
             let mut pb = PathBuilder::new();
             pb.move_to(x + 11.0 * u, y + 5.5 * u);
             pb.line_to(x + 15.0 * u, y + 10.5 * u);
             pb.move_to(x + 15.0 * u, y + 5.5 * u);
             pb.line_to(x + 11.0 * u, y + 10.5 * u);
             if let Some(p) = pb.finish() {
-                paint.set_color(c(0xc0, 0x20, 0x20));
+                paint.set_color(ink.mute_x.sk());
                 cv.pixmap().stroke_path(&p, &paint, &st, Transform::identity(), None);
             }
         } else {
+            paint.set_color(ink.wave.sk());
             for r in [3.0f32, 5.5] {
                 let mut pb = PathBuilder::new();
                 pb.move_to(x + (9.5 + r * 0.55) * u, y + (8.0 - r) * u);
@@ -293,42 +350,57 @@ fn glyph(cv: &mut Canvas, b: Btn, x: f32, y: f32, s: f32, col: tiny_skia::Color,
     }
 }
 
+/// Button face and glyph colours for a toolbar button in a given state.
+pub fn button_style(p: &Palette, enabled: bool, checked: bool, pressed: bool, hover: bool) -> (Option<(Rgb, Option<Rgb>)>, Ink) {
+    let face = if checked {
+        Some((p.btn_checked, p.btn_checked_border))
+    } else if pressed {
+        Some((p.btn_pressed, p.btn_checked_border))
+    } else if hover {
+        Some((p.btn_hover, p.btn_hover_border))
+    } else {
+        None
+    };
+    let (fill, wave) = if !enabled {
+        (p.ink_disabled, p.ink_disabled)
+    } else if checked {
+        (p.ink_checked, p.ink_checked)
+    } else {
+        (p.ink, p.wave)
+    };
+    (face, Ink { fill, wave, stroke: p.glyph_stroke, mute_x: p.mute_x })
+}
+
 fn paint_tools(a: &App, cv: &mut Canvas) {
-    cv.fill(sysc(COLOR_BTNFACE));
+    let p = palette();
+    cv.fill(p.bar_bg.sk());
     let (w_, h) = (cv.w, cv.h);
     let (items, (vx, vw)) = tool_layout(a, w_);
     let bh = a.sc(24);
     let by = (h - bh) / 2;
+    let radius = p.btn_radius * a.dpi as f32 / 96.0;
     for (i, it) in items.iter().enumerate() {
         let checked = btn_checked(a, it.btn);
         let hover = a.tool_hover == Some(i);
         let pressed = a.tool_pressed == Some(i);
         let (x, y, bw) = (it.x as f32, by as f32, it.w as f32);
-        if checked || pressed {
-            cv.fill_rect(x, y, bw, bh as f32, c(0xd6, 0xe4, 0xf7));
-            edge(cv, x, y, bw, bh as f32, true);
-        } else if hover {
-            cv.fill_rect(x, y, bw, bh as f32, c(0xe8, 0xf0, 0xfb));
-            edge(cv, x, y, bw, bh as f32, false);
+        let enabled = a.st.loaded || matches!(it.btn, Btn::Play | Btn::Mute) || (it.btn == Btn::Next && !a.pl.is_empty());
+        let (face, ink) = button_style(&p, enabled, checked, pressed, hover);
+        if let Some((fill, border)) = face {
+            button_face(cv, x, y, bw, bh as f32, radius, fill, border);
         }
         let gs = a.sc(16) as f32;
-        let enabled = a.st.loaded || matches!(it.btn, Btn::Play | Btn::Mute) || (it.btn == Btn::Next && !a.pl.is_empty());
-        let col = if !enabled {
-            sysc(COLOR_GRAYTEXT)
-        } else if checked {
-            c(0x1f, 0x5f, 0xc8)
-        } else {
-            c(0x30, 0x34, 0x3a)
-        };
-        let off = if pressed || checked { 1.0 } else { 0.0 };
-        glyph(cv, it.btn, x + (bw - gs) / 2.0 + off, y + (bh as f32 - gs) / 2.0 + off, gs, col, a);
+        let off = if pressed { 1.0 } else { 0.0 };
+        glyph(cv, it.btn, x + (bw - gs) / 2.0 + off, y + (bh as f32 - gs) / 2.0 + off, gs, ink, a.st.mute);
     }
     // Separators.
     for i in [3usize, 7] {
         if let Some(it) = items.get(i) {
             let sx = it.x as f32 - a.sc(4) as f32 - 0.5;
-            line(cv, sx, (by + 3) as f32, sx, (by + bh - 3) as f32, sysc(COLOR_BTNSHADOW), 1.0);
-            line(cv, sx + 1.0, (by + 3) as f32, sx + 1.0, (by + bh - 3) as f32, sysc(COLOR_BTNHIGHLIGHT), 1.0);
+            line(cv, sx, (by + 3) as f32, sx, (by + bh - 3) as f32, p.separator.sk(), 1.0);
+            if !p.dark {
+                line(cv, sx + 1.0, (by + 3) as f32, sx + 1.0, (by + bh - 3) as f32, p.bar_hi.sk(), 1.0);
+            }
         }
     }
     // Volume: a wedge that fills up to the level (amber above 100%).
@@ -340,14 +412,14 @@ fn paint_tools(a: &App, cv: &mut Canvas) {
     wedge.line_to(x1, yt);
     wedge.close();
     let wedge = wedge.finish().unwrap();
-    fill_path(cv, &wedge, c(0xff, 0xff, 0xff));
+    fill_path(cv, &wedge, p.vol_bg.sk());
     let max = a.s.volume_max.max(100) as f64;
     let level = (a.st.volume / max).clamp(0.0, 1.0) as f32;
     let hundred = (100.0 / max) as f32;
     let fill_to = x0 + (x1 - x0) * level;
     let mut paint = Paint::default();
     paint.anti_alias = true;
-    paint.set_color(if a.st.mute { c(0xa0, 0xa0, 0xa0) } else { c(0x2a, 0x6f, 0xdb) });
+    paint.set_color(if a.st.mute { p.vol_muted.sk() } else { p.vol_fill.sk() });
     let clip = tiny_skia::Rect::from_ltrb(x0, yt, fill_to.min(x0 + (x1 - x0) * hundred), yb);
     if let Some(r) = clip {
         let mut mask = tiny_skia::Mask::new(cv.w as u32, cv.h as u32).unwrap();
@@ -358,14 +430,11 @@ fn paint_tools(a: &App, cv: &mut Canvas) {
         if let Some(r) = tiny_skia::Rect::from_ltrb(x0 + (x1 - x0) * hundred, yt, fill_to, yb) {
             let mut mask = tiny_skia::Mask::new(cv.w as u32, cv.h as u32).unwrap();
             mask.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
-            paint.set_color(c(0xf5, 0x9e, 0x0b));
+            paint.set_color(p.vol_boost.sk());
             cv.pixmap().fill_path(&wedge, &paint, FillRule::Winding, Transform::identity(), Some(&mask));
         }
     }
-    let mut outline = Paint::default();
-    outline.anti_alias = true;
-    outline.set_color(sysc(COLOR_BTNSHADOW));
-    cv.pixmap().stroke_path(&wedge, &outline, &Stroke { width: 1.0, ..Stroke::default() }, Transform::identity(), None);
+    stroke_path(cv, &wedge, p.vol_outline.sk(), 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -416,10 +485,15 @@ pub fn time_text(a: &App) -> String {
 }
 
 fn paint_status(a: &App, cv: &mut Canvas) {
-    cv.fill(sysc(COLOR_BTNFACE));
+    let p = palette();
+    cv.fill(p.status_bg.sk());
     let (w_, h) = (cv.w, cv.h);
-    line(cv, 0.0, 0.5, w_ as f32, 0.5, sysc(COLOR_BTNSHADOW), 1.0);
-    line(cv, 0.0, 1.5, w_ as f32, 1.5, sysc(COLOR_BTNHIGHLIGHT), 1.0);
+    if p.dark {
+        line(cv, 0.0, 0.5, w_ as f32, 0.5, p.bar_hi.sk(), 1.0);
+    } else {
+        line(cv, 0.0, 0.5, w_ as f32, 0.5, p.bar_lo.sk(), 1.0);
+        line(cv, 0.0, 1.5, w_ as f32, 1.5, p.bar_hi.sk(), 1.0);
+    }
     let pad = a.sc(6);
     // State glyph.
     let gs = a.sc(12) as f32;
@@ -431,7 +505,8 @@ fn paint_status(a: &App, cv: &mut Canvas) {
     } else {
         Btn::Play
     };
-    glyph(cv, b, pad as f32, gy, gs, c(0x30, 0x34, 0x3a), a);
+    let ink = if p.dark { p.text } else { p.ink };
+    glyph(cv, b, pad as f32, gy, gs, Ink { fill: ink, wave: ink, stroke: p.glyph_stroke, mute_x: p.mute_x }, false);
     let time = time_text(a);
     let tw = cv.text_width(&time, a.font) + pad;
     let mut extras = Vec::new();
@@ -455,13 +530,13 @@ fn paint_status(a: &App, cv: &mut Canvas) {
     let ex = extras.join("   ");
     let ew = if ex.is_empty() { 0 } else { cv.text_width(&ex, a.font_small) + pad * 2 };
     let text_r = RECT { left: pad + gs as i32 + pad, top: 2, right: w_ - tw - ew - pad, bottom: h };
-    cv.text(&status_text(a), text_r, a.font, rgb(0x10, 0x10, 0x10), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    cv.text(&status_text(a), text_r, a.font, p.text.cr(), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if !ex.is_empty() {
         let r = RECT { left: w_ - tw - ew - pad, top: 2, right: w_ - tw - pad, bottom: h };
-        cv.text(&ex, r, a.font_small, rgb(0x50, 0x50, 0x50), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        cv.text(&ex, r, a.font_small, p.text_dim.cr(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
     let r = RECT { left: w_ - tw - pad, top: 2, right: w_ - pad, bottom: h };
-    cv.text(&time, r, a.font, rgb(0x10, 0x10, 0x10), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    cv.text(&time, r, a.font, p.text.cr(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 }
 
 // ---------------------------------------------------------------------------
@@ -591,9 +666,10 @@ pub unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             let a = app();
             let t = get_text(hwnd);
             paint_with(hwnd, |cv| {
-                cv.fill(c(0xff, 0xff, 0xe8));
+                let p = palette();
+                cv.fill(p.tip_bg.sk());
                 let r = RECT { left: 0, top: 0, right: cv.w, bottom: cv.h };
-                cv.text(&t, r, a.font, rgb(0, 0, 0), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                cv.text(&t, r, a.font, p.tip_text.cr(), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             });
             LRESULT(0)
         }

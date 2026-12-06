@@ -219,16 +219,17 @@ pub unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             let r = client_rect(hwnd);
             let cap = a.sc(CAPTION_H);
             let mut cv = Canvas::new(r.right, cap);
-            let face = GetSysColor(COLOR_BTNFACE);
-            cv.fill(c(face as u8, (face >> 8) as u8, (face >> 16) as u8));
+            let pal = crate::theme::palette();
+            cv.fill(pal.caption_bg.sk());
             let tr = RECT { left: a.sc(6), top: 0, right: r.right - cap, bottom: cap };
             let mut title = title_of(kind).to_string();
             if kind == PanelKind::Playlist && !a.pl.is_empty() {
                 title = format!("Playlist ({})", a.pl.len());
             }
-            cv.text(&title, tr, a.font_bold, rgb(0x20, 0x20, 0x20), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            let (fg, dim) = if pal.dark { (pal.text.cr(), pal.text_dim.cr()) } else { (rgb(0x20, 0x20, 0x20), rgb(0x50, 0x50, 0x50)) };
+            cv.text(&title, tr, a.font_bold, fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             let cr = close_rect(a, r.right);
-            cv.text("✕", cr, a.font, rgb(0x50, 0x50, 0x50), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            cv.text("✕", cr, a.font, dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             cv.blit(hdc, 0, 0);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -250,10 +251,14 @@ pub unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC => {
+            if let Some(r) = crate::theme::ctl_color(msg, wp, lp) {
+                return r;
+            }
             let hdc = HDC(wp.0 as *mut _);
             SetBkMode(hdc, TRANSPARENT);
             LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize)
         }
+        WM_ERASEBKGND => crate::theme::erase(hwnd, wp),
         WM_NOTIFY => {
             let hdr = &*(lp.0 as *const NMHDR);
             let list = a.panels[i].list;

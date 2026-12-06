@@ -3,6 +3,18 @@
 All notable changes to PlayForge are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-06
+
+### Added
+- **Light and dark themes.** A new *Theme* setting (Options > Player > Appearance, and View > Theme): *Follow Windows* (the default), *Light* or *Dark*. It applies at once, without a restart, and *Follow Windows* switches by itself when the Windows app mode changes.
+- The dark theme covers the whole app: the title bar, the menu bar and every menu (including right-click menus), the seek bar, controls and status bar, the docked panels and their lists and scroll bars, the tooltips, the Options tree and its pages, and the other dialogs (Go To, Open URL, History, Favorites, About, Properties). Windows' own message boxes and file pickers keep Windows' look.
+- Dark toolbar: a charcoal bar with white glyphs; the active button (Play while playing, Pause, Mute) is a white rounded square with a dark glyph; the volume wedge and seek track are charcoal with the blue fill.
+- `--theme light|dark|system` for `--demo` runs and `--view menu` (the View menu open) for window screenshots.
+- Self-test: 39 checks (switching the theme live and checking the title bar and the playlist colours).
+
+### Changed
+- Light theme: the toolbar glyphs have softly rounded corners, and the active button is a rounded blue face with a thin border instead of a sunken square.
+
 ## [1.0.1] - 2026-12-06
 
 ### Security

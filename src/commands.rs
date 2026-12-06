@@ -122,6 +122,9 @@ commands! {
     OnTopPlaying = "view.ontop_playing", "On Top: While Playing", [], "", "";
     OnTopVideo = "view.ontop_video", "On Top: While Playing Video", [], "", "";
     OnTopCycle = "view.ontop_cycle", "On Top (Cycle)", ["Ctrl+A"], "", "";
+    ThemeSystem = "view.theme_system", "Theme: Follow Windows", [], "", "";
+    ThemeLight = "view.theme_light", "Theme: Light", [], "", "";
+    ThemeDark = "view.theme_dark", "Theme: Dark", [], "", "";
     StatsOverlay = "view.stats_overlay", "Statistics Overlay", ["Ctrl+J"], "", "";
     OsdTime = "view.osd_time", "OSD: Show Current Time", ["Ctrl+I"], "", "";
     OsdFileName = "view.osd_filename", "OSD: Show File Name", ["N"], "", "";

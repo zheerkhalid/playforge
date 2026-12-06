@@ -42,8 +42,12 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let dpi = dpi_of(hwnd);
             size_dialog(hwnd, sc(d.w, dpi), sc(d.h, dpi));
             (d.init)(hwnd);
+            if crate::theme::is_dark() {
+                crate::theme::window(hwnd, true);
+            }
             1
         }
+        m if crate::theme::is_ctl_color(m) => crate::theme::ctl_color(msg, wp, lp).map(|r| r.0).unwrap_or(0),
         WM_COMMAND => {
             let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if p == 0 {
@@ -661,9 +665,16 @@ unsafe extern "system" fn capture_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             let text = get_text(hwnd);
             let font = HFONT(SendMessageW(hwnd, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
             paint_with(hwnd, |cv| {
-                cv.fill(if focused { c(0xf2, 0xf7, 0xff) } else { c(0xff, 0xff, 0xff) });
+                let p = crate::theme::palette();
+                let bg = match (p.dark, focused) {
+                    (false, true) => c(0xf2, 0xf7, 0xff),
+                    (false, false) => c(0xff, 0xff, 0xff),
+                    (true, true) => crate::theme::Rgb::hex(0x323946).sk(),
+                    (true, false) => p.edit_bg.sk(),
+                };
+                cv.fill(bg);
                 let r = RECT { left: 6, top: 0, right: cv.w - 4, bottom: cv.h };
-                let (t, col) = if text.is_empty() { (if focused { "Press a key..." } else { "(none)" }.to_string(), rgb(0x90, 0x90, 0x90)) } else { (text.clone(), rgb(0, 0, 0)) };
+                let (t, col) = if text.is_empty() { (if focused { "Press a key..." } else { "(none)" }.to_string(), if p.dark { p.text_dim.cr() } else { rgb(0x90, 0x90, 0x90) }) } else { (text.clone(), if p.dark { p.text.cr() } else { rgb(0, 0, 0) }) };
                 cv.text(&t, r, font, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             });
             LRESULT(0)

@@ -247,9 +247,28 @@ fn screenshot_step(a: &mut App, out: &Path) {
                 exit_after_capture(a);
                 return;
             }
+            if view == "menu" {
+                // The View menu, open over the window. The menu runs its own
+                // loop; this timer keeps firing inside it (phase 5 captures).
+                s.shot_phase = 5;
+                open_view_menu(a);
+                exit_after_capture(a);
+                return;
+            }
             let ok = capture_window(a.hwnd, out);
             report_capture(out, ok);
             exit_after_capture(a);
+        }
+        5 => {
+            if let Some(menu) = find_own_menu() {
+                std::thread::sleep(Duration::from_millis(400));
+                let ok = capture_with_menu(a.hwnd, menu, out);
+                report_capture(out, ok);
+                s.shot_phase = 6;
+                unsafe {
+                    let _ = EndMenu();
+                }
+            }
         }
         3 => {
             if let Some(dlg) = find_own_dialog("Options") {
@@ -302,9 +321,82 @@ pub fn find_own_dialog(title: &str) -> Option<HWND> {
     f.out
 }
 
+/// Opens the menu bar's View menu under its title, as a click would.
+fn open_view_menu(a: &mut App) {
+    unsafe {
+        let bar = GetMenu(a.hwnd);
+        if bar.is_invalid() {
+            return;
+        }
+        let pop = GetSubMenu(bar, 1);
+        let mut r = RECT::default();
+        let _ = GetMenuItemRect(a.hwnd, bar, 1, &mut r);
+        let _ = HiliteMenuItem(a.hwnd, bar, 1, (MF_BYPOSITION | MF_HILITE).0);
+        let _ = TrackPopupMenu(pop, TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom, 0, a.hwnd, None);
+        let _ = HiliteMenuItem(a.hwnd, bar, 1, (MF_BYPOSITION | MF_UNHILITE).0);
+    }
+}
+
+/// The open popup menu window (class #32768) of this process.
+fn find_own_menu() -> Option<HWND> {
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+        let out = &mut *(lp.0 as *mut Option<HWND>);
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let mut buf = [0u16; 16];
+        let n = GetClassNameW(h, &mut buf);
+        if pid == std::process::id() && IsWindowVisible(h).as_bool() && String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "#32768" {
+            *out = Some(h);
+            return FALSE;
+        }
+        TRUE
+    }
+    let mut out: Option<HWND> = None;
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+/// The main window with the open menu drawn on top, both captured from their
+/// own windows (PrintWindow), never from the screen.
+fn capture_with_menu(main: HWND, menu: HWND, out: &Path) -> bool {
+    let (Some((mr, mw, mh, mimg)), Some((pr, pw, ph, pimg))) = (grab_window(main), grab_window(menu)) else { return false };
+    let left = mr.left.min(pr.left);
+    let top = mr.top.min(pr.top);
+    let w_ = (mr.left + mw).max(pr.left + pw) - left;
+    let h = (mr.top + mh).max(pr.top + ph) - top;
+    let mut img = vec![0u8; (w_ * h * 4) as usize];
+    for (r, iw, ih, src) in [(mr, mw, mh, &mimg), (pr, pw, ph, &pimg)] {
+        let (ox, oy) = (r.left - left, r.top - top);
+        for y in 0..ih {
+            let d = (((oy + y) * w_ + ox) * 4) as usize;
+            let s_ = ((y * iw) * 4) as usize;
+            img[d..d + (iw * 4) as usize].copy_from_slice(&src[s_..s_ + (iw * 4) as usize]);
+        }
+    }
+    save_png(out, &img, w_ as u32, h as u32)
+}
+
+fn save_png(out: &Path, img: &[u8], w_: u32, h: u32) -> bool {
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    image::save_buffer(out, img, w_, h, image::ExtendedColorType::Rgba8).is_ok()
+}
+
 /// Renders just this window (with the GPU video) to a PNG via PrintWindow,
 /// so other windows on the screen are never captured.
 pub fn capture_window(hwnd: HWND, out: &Path) -> bool {
+    match grab_window(hwnd) {
+        Some((_, w_, h, img)) => save_png(out, &img, w_ as u32, h as u32),
+        None => false,
+    }
+}
+
+/// One window's pixels (RGBA) through PrintWindow, cropped to its visible
+/// frame; also returns that frame's screen position.
+fn grab_window(hwnd: HWND) -> Option<(RECT, i32, i32, Vec<u8>)> {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
@@ -315,7 +407,7 @@ pub fn capture_window(hwnd: HWND, out: &Path) -> bool {
         let _ = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut fr as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32);
         let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
         if ww <= 0 || wh <= 0 {
-            return false;
+            return None;
         }
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(screen);
@@ -331,7 +423,7 @@ pub fn capture_window(hwnd: HWND, out: &Path) -> bool {
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
         if !ok {
-            return false;
+            return None;
         }
         // Crop the invisible resize borders.
         let (ox, oy) = ((fr.left - wr.left).clamp(0, ww), (fr.top - wr.top).clamp(0, wh));
@@ -343,9 +435,6 @@ pub fn capture_window(hwnd: HWND, out: &Path) -> bool {
                 img.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
         }
-        if let Some(parent) = out.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        image::save_buffer(out, &img, cw as u32, ch as u32, image::ExtendedColorType::Rgba8).is_ok()
+        Some((RECT { left: wr.left + ox, top: wr.top + oy, right: wr.left + ox + cw, bottom: wr.top + oy + ch }, cw, ch, img))
     }
 }

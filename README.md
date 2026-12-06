@@ -63,6 +63,7 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
 - Full screen on any monitor, menu and controls hidden and shown on hover
 - Right-click on the video for the whole menu tree
 - The idle logo screen; your own logo image if you like
+- **Light and dark themes**: follow Windows, or pick one in **View > Theme** or **Options > Player**; switches at once. Dark covers the title bar, menus, panels, lists, scroll bars and dialogs
 
 </td>
 </tr>
@@ -118,6 +119,15 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
 <table>
 <tr>
 <td align="center"><img src="docs/screenshots/panels.png" alt="Playlist and Information panels" /><br/><sub><b>Docked panels</b>: playlist and file information beside the video, Kurdish subtitle shown right to left</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/dark-panels.png" alt="The dark theme with the playlist and Information panels" /><br/><sub><b>Dark theme</b>: the same window in the dark theme, from the title bar to the lists</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/dark-menu.png" alt="The View menu in the dark theme" /><br/><sub><b>Dark menus</b>: the menu bar and every menu follow the theme (View > Theme)</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/dark-options.png" alt="Options in the dark theme" /><br/><sub><b>Options, dark</b>: Theme under Player > Appearance (Follow Windows, Light, Dark)</sub></td>
 </tr>
 <tr>
 <td align="center"><img src="docs/screenshots/options.png" alt="Options tree" /><br/><sub><b>Options</b>: the classic tree of pages, applied with OK or Apply</sub></td>
@@ -179,8 +189,8 @@ cargo build --release
 The logo and icon are drawn in code at build time (`build.rs` with tiny-skia) and embedded with version info. The C runtime is linked statically. libmpv is loaded at run time (`LoadLibrary`), so the EXE has no link-time dependency on it.
 
 - `cargo test` runs 22 unit tests: key parsing and conflicts, settings, playlists (M3U / PLS / disc folders), history and resume, the association plan (HKCU only, fully reversible), time parsing, and the web remote's host, origin and token checks.
-- `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 36 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the playlist, Stop and Close, a hostile playlist (self-including, cyclic, unsafe protocols, broken files), a long run of unplayable files, every menu, default keys and the association plan.
-- `PlayForge.exe --demo` plays the same generated media (it needs FFmpeg on `PATH`, or falls back to mpv's built-in test pattern). `--demo --screenshot out.png --view panels` saves the window as a PNG; the README screenshots were made this way.
+- `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 39 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the playlist, Stop and Close, a hostile playlist (self-including, cyclic, unsafe protocols, broken files), a long run of unplayable files, every menu, default keys, the association plan and switching between the light and dark themes.
+- `PlayForge.exe --demo` plays the same generated media (it needs FFmpeg on `PATH`, or falls back to mpv's built-in test pattern). `--demo --screenshot out.png --view panels` saves the window as a PNG (`--theme dark` for the dark theme, `--view menu` with the View menu open); the README screenshots were made this way.
 - `PlayForge.exe --assoc-dry-run` prints every registry change file associations would make, without writing anything.
 - `scripts\package.ps1` builds the release EXE, the portable ZIP and the installer into `dist\` (it honours `CARGO_TARGET_DIR`).
 
@@ -194,6 +204,7 @@ src/
   keys.rs       key / mouse / media-key bindings and conflicts
   menus.rs      menu bar and right-click menu, filled when opened
   bars.rs       seek bar, controls, status bar, logo screen (drawn with tiny-skia)
+  theme.rs      light and dark palettes, dark title bar, menus and controls
   panels.rs     playlist, navigation, info, statistics and subtitle panels
   options.rs    the Options tree, Keys, Formats and Shaders pages
   dialogs.rs    Go To, Open URL, Properties, Favorites, History, About

@@ -119,6 +119,8 @@ pub fn pages() -> Vec<Page> {
                 Check("snap_to_edges", "Snap to screen edges"),
                 Check("remember_window", "Remember the window position and size"),
                 Check("video_click_drags_window", "Drag the video to move the window"),
+                Group("Appearance"),
+                Combo("theme", "Theme", crate::theme::CHOICES),
                 Group("History"),
                 Check("keep_history", "Keep a history of recently opened files"),
                 Int("recent_max", "Recent files to remember", 0, 100),
@@ -520,6 +522,7 @@ fn apply() -> bool {
     a.km = s.km.clone();
     a.pl.set_shuffle(a.s.shuffle);
     a.logo_cache = None;
+    a.apply_theme();
     a.apply_runtime();
     a.apply_frame_style();
     a.apply_on_top();
@@ -575,6 +578,9 @@ fn show_page(idx: usize) {
     s.content_h = h;
     s.scroll = 0;
     move_win(s.content, 0, 0, sc(cw, dpi), sc(h.max(100), dpi));
+    if crate::theme::is_dark() {
+        crate::theme::controls(s.content, true);
+    }
     update_scroll();
     crate::win::show(s.content, true);
     s.filling = false;
@@ -1405,6 +1411,7 @@ unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             update_scroll();
             LRESULT(0)
         }
+        WM_ERASEBKGND => crate::theme::erase(hwnd, wp),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -1452,7 +1459,7 @@ unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             let row = cd.nmcd.dwItemSpec;
                             if let Some(cmd) = s.key_rows.get(row) {
                                 if s.km.has_conflict(*cmd) {
-                                    cd.clrText = rgb(0xc0, 0x10, 0x10);
+                                    cd.clrText = crate::theme::palette().conflict.cr();
                                 }
                             }
                             return LRESULT(CDRF_DODEFAULT as isize);
@@ -1469,11 +1476,18 @@ unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
-        WM_CTLCOLORSTATIC => {
-            let hdc = HDC(wp.0 as *mut _);
-            SetBkMode(hdc, TRANSPARENT);
-            LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize)
+        m if crate::theme::is_ctl_color(m) => {
+            if let Some(r) = crate::theme::ctl_color(msg, wp, lp) {
+                return r;
+            }
+            if msg == WM_CTLCOLORSTATIC {
+                let hdc = HDC(wp.0 as *mut _);
+                SetBkMode(hdc, TRANSPARENT);
+                return LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
+        WM_ERASEBKGND => crate::theme::erase(hwnd, wp),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }

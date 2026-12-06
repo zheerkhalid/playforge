@@ -235,6 +235,8 @@ pub struct StartOptions {
     pub screenshot: Option<PathBuf>,
     pub screenshot_view: String,
     pub fullscreen: bool,
+    /// `--theme light|dark|system` with `--demo`: the theme for that run.
+    pub theme: Option<String>,
 }
 
 fn register_class(name: PCWSTR, proc_: WNDPROC, bg: HBRUSH, dbl: bool) {
@@ -279,6 +281,13 @@ impl App {
             s = Settings::default();
             s.window = Default::default();
         }
+        if let Some(t) = opts.theme.as_ref().filter(|_| opts.demo) {
+            s.theme = crate::theme::ThemePref::parse(t).as_str().to_string();
+        }
+        // Before any window exists, so menus and controls start in the right theme.
+        let dark = crate::theme::ThemePref::parse(&s.theme).is_dark(crate::theme::windows_apps_light());
+        crate::theme::set_dark(dark);
+        crate::theme::set_app_mode(dark);
         s.seed_shaders();
         let km = KeyMap::from_overrides(&s.keys);
         let hist = if opts.demo { History::default() } else { History::load() };
@@ -444,6 +453,7 @@ impl App {
             crate::panels::create_panels(self);
             self.menubar = crate::menus::build_menubar(self);
             self.apply_frame_style();
+            self.apply_theme();
             DragAcceptFiles(hwnd, true);
             self.taskbar_msg = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
             if have_place && wp.maximized {
@@ -460,6 +470,32 @@ impl App {
             SetTimer(hwnd, TIMER_STATS, 1000, None);
         }
         self.update_title();
+    }
+
+    /// Applies the Theme setting (or Windows' app mode for Follow Windows) to the
+    /// whole app: title bar, menus, bars, panels and any open dialog.
+    pub fn apply_theme(&mut self) {
+        let dark = crate::theme::ThemePref::parse(&self.s.theme).is_dark(crate::theme::windows_apps_light());
+        crate::theme::set_dark(dark);
+        crate::theme::set_app_mode(dark);
+        if self.hwnd.is_invalid() {
+            return;
+        }
+        crate::theme::title_bar(self.hwnd, dark);
+        for p in &self.panels {
+            crate::theme::controls(p.hwnd, dark);
+        }
+        // Open dialogs (Options after Apply) follow at once.
+        for h in crate::theme::thread_windows() {
+            if h != self.hwnd && h != self.tip {
+                crate::theme::window(h, dark);
+            }
+        }
+        unsafe {
+            let _ = DrawMenuBar(self.hwnd);
+            let _ = RedrawWindow(self.hwnd, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+        invalidate(self.tip);
     }
 
     pub fn make_fonts(&mut self) {
@@ -1049,6 +1085,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     let a = app();
+    if let Some(r) = crate::theme::menubar_proc(hwnd, msg, wp, lp) {
+        return r;
+    }
     if msg == a.taskbar_msg && msg != 0 {
         a.taskbar = crate::taskbar::Taskbar::new(hwnd, a.s.taskbar_buttons);
         a.update_taskbar_buttons();
@@ -1070,8 +1109,18 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // Fill only the gaps between children (splitters).
             let hdc = HDC(wp.0 as *mut _);
             let r = client_rect(hwnd);
-            FillRect(hdc, &r, GetSysColorBrush(COLOR_BTNFACE));
+            FillRect(hdc, &r, crate::theme::brush(crate::theme::palette().window_bg));
             LRESULT(1)
+        }
+        WM_SETTINGCHANGE => {
+            // Windows' light/dark app mode changed: follow it when set to.
+            if lp.0 != 0 && windows::core::PCWSTR(lp.0 as *const u16).to_string().map(|t| t == "ImmersiveColorSet").unwrap_or(false) {
+                crate::theme::refresh_policy();
+                if crate::theme::ThemePref::parse(&a.s.theme) == crate::theme::ThemePref::System {
+                    a.apply_theme();
+                }
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_COMMAND => {
             let id = (wp.0 & 0xffff) as u16;

@@ -25,6 +25,7 @@ pub enum Kind {
     Colour,
     Shaders,
     OnTop,
+    Theme,
     Play,
     Repeat,
     Rate,
@@ -165,6 +166,9 @@ fn state(a: &App, cmd: Cmd) -> (bool, bool, bool) {
         OnTopAlways => (s.on_top == "always", true, true),
         OnTopPlaying => (s.on_top == "playing", true, true),
         OnTopVideo => (s.on_top == "video", true, true),
+        ThemeSystem => (s.theme == "system", true, true),
+        ThemeLight => (s.theme == "light", true, true),
+        ThemeDark => (s.theme == "dark", true, true),
         PlayPause | Play => (loaded && !a.st.paused && !a.st.stopped, false, true),
         Pause => (loaded && a.st.paused, false, loaded),
         Stop => (a.st.stopped, false, loaded),
@@ -279,6 +283,7 @@ fn fill(a: &mut App, h: HMENU, k: Kind) {
             items(a, h, &[StatsOverlay, OsdTime, OsdFileName]);
             sep(h);
             sub(h, "On &Top", Kind::OnTop);
+            sub(h, "Th&eme", Kind::Theme);
             items(a, h, &[History, Options]);
         }
         Kind::Presets => items(a, h, &[ViewMinimal, ViewCompact, ViewNormal]),
@@ -320,6 +325,7 @@ fn fill(a: &mut App, h: HMENU, k: Kind) {
             item(a, h, ShadersSelect);
         }
         Kind::OnTop => items(a, h, &[OnTopNever, OnTopAlways, OnTopPlaying, OnTopVideo]),
+        Kind::Theme => items(a, h, &[ThemeSystem, ThemeLight, ThemeDark]),
         Kind::Play => {
             items(a, h, &[PlayPause, Stop, FrameStep, FrameStepBack]);
             sep(h);

@@ -395,6 +395,14 @@ impl App {
         self.osd(&if r > 0.0 { format!("Crop to {r:.2}:1") } else { "Crop: none".into() });
     }
 
+    fn set_theme(&mut self, theme: &str) {
+        self.s.theme = theme.to_string();
+        self.apply_theme();
+        if !self.demo {
+            let _ = self.s.save();
+        }
+    }
+
     fn set_on_top(&mut self, mode: &str) {
         self.s.on_top = mode.to_string();
         self.apply_on_top();
@@ -699,6 +707,9 @@ impl App {
             OnTopAlways => self.set_on_top("always"),
             OnTopPlaying => self.set_on_top("playing"),
             OnTopVideo => self.set_on_top("video"),
+            ThemeSystem => self.set_theme("system"),
+            ThemeLight => self.set_theme("light"),
+            ThemeDark => self.set_theme("dark"),
             OnTopCycle => {
                 let next = match self.s.on_top.as_str() {
                     "never" => "always",

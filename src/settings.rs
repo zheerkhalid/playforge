@@ -65,6 +65,8 @@ pub struct Settings {
     pub confirm_exit_during_playback: bool,
 
     // View / layout
+    /// "system" (follow Windows), "light" or "dark".
+    pub theme: String,
     pub view: String,
     pub show_menu: bool,
     pub show_seekbar: bool,
@@ -243,6 +245,7 @@ impl Default for Settings {
             inhibit_sleep: true,
             confirm_exit_during_playback: false,
 
+            theme: "system".into(),
             view: "normal".into(),
             show_menu: true,
             show_seekbar: true,
@@ -496,6 +499,7 @@ impl Settings {
             self.web_port = 13590;
         }
         self.recent.truncate(self.recent_max as usize);
+        self.theme = crate::theme::ThemePref::parse(&self.theme).as_str().to_string();
     }
 
     pub fn add_recent(&mut self, path: &str) {
@@ -569,6 +573,29 @@ mod tests {
         std::fs::write(&p, "{ broken").unwrap();
         assert_eq!(Settings::load_from(&p).volume, Settings::default().volume);
         assert_eq!(std::fs::read_to_string(p.with_extension("json.bad")).unwrap(), "{ broken");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn theme_setting() {
+        // Default: follow Windows.
+        assert_eq!(Settings::default().theme, "system");
+        // Older settings files have no theme: follow Windows.
+        assert_eq!(Settings::from_json("{}").unwrap().theme, "system");
+        assert_eq!(Settings::from_json(r#"{"theme": "dark"}"#).unwrap().theme, "dark");
+        assert_eq!(Settings::from_json(r#"{"theme": "LIGHT"}"#).unwrap().theme, "light");
+        // Unknown values fall back.
+        assert_eq!(Settings::from_json(r#"{"theme": "neon"}"#).unwrap().theme, "system");
+        // Saved and loaded again.
+        let dir = std::env::temp_dir().join(format!("pf-theme-{}", std::process::id()));
+        let p = dir.join(FILE_NAME);
+        for t in ["dark", "light", "system"] {
+            let mut s = Settings::default();
+            s.theme = t.into();
+            s.save_to(&p).unwrap();
+            assert!(std::fs::read_to_string(&p).unwrap().contains(&format!("\"theme\": \"{t}\"")));
+            assert_eq!(Settings::load_from(&p).theme, t);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
