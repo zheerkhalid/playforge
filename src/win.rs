@@ -197,7 +197,7 @@ pub fn ca(r: u8, g: u8, b: u8, a: u8) -> Color {
 
 /// Swaps red and blue of an RGBA pixmap so it can be drawn on a BGRA canvas.
 pub fn swap_rb(pm: &mut Pixmap) {
-    for px in pm.data_mut().chunks_exact_mut(4) {
+    for px in pm.data_mut().as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
 }
@@ -326,7 +326,7 @@ pub fn icon_from_pixmap(pm: &Pixmap) -> HICON {
         let color = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
         ReleaseDC(None, screen);
         let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w_ * h * 4) as usize);
-        for (d, s) in dst.chunks_exact_mut(4).zip(pm.pixels()) {
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(pm.pixels()) {
             let c = s.demultiply();
             d[0] = c.blue();
             d[1] = c.green();
@@ -348,6 +348,7 @@ pub fn icon_from_pixmap(pm: &Pixmap) -> HICON {
 pub type DlgInit = Box<dyn FnMut(HWND)>;
 
 /// Runs a modal dialog whose procedure is `proc_`. `param` is passed in WM_INITDIALOG.
+#[allow(clippy::vec_init_then_push)] // builds the DLGTEMPLATE word by word
 pub fn modal_dialog(owner: HWND, title: &str, proc_: DLGPROC, param: isize) -> isize {
     // DLGTEMPLATE: style, exstyle, cdit, x, y, cx, cy; then menu, class, title (WORD arrays),
     // then (DS_SETFONT) point size + face name.

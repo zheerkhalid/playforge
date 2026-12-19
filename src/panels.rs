@@ -597,11 +597,10 @@ pub fn refresh_live(a: &mut App) {
         }
         match kind {
             PanelKind::Stats => lv_fill_pairs(list, &stats_rows(a)),
-            PanelKind::Navigation => {
-                if a.st.chapter >= 0 && lv_selected(list).first().copied() != Some(a.st.chapter as usize) && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } != list {
+            PanelKind::Navigation
+                if a.st.chapter >= 0 && lv_selected(list).first().copied() != Some(a.st.chapter as usize) && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } != list => {
                     lv_select(list, a.st.chapter as i32, true);
                 }
-            }
             _ => {}
         }
     }

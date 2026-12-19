@@ -849,13 +849,12 @@ fn button_action(action: u32, a: &mut App) {
             let _ = std::fs::create_dir_all(&dir);
             shell_open(&dir.to_string_lossy());
         }
-        14 => {
-            if confirm(s.dlg, "Remove all playback history, recent files and resume positions?") {
+        14
+            if confirm(s.dlg, "Remove all playback history, recent files and resume positions?") => {
                 a.hist.clear();
                 a.hist.save();
                 a.s.recent.clear();
             }
-        }
         _ => {}
     }
 }
@@ -1008,12 +1007,11 @@ fn keys_command(id: i32, code: u16) {
                 refresh_key_row(r);
             }
         }
-        ID_KEYRESETALL => {
-            if confirm(s.dlg, "Reset every key, mouse and media-key binding to the defaults?") {
+        ID_KEYRESETALL
+            if confirm(s.dlg, "Reset every key, mouse and media-key binding to the defaults?") => {
                 s.km = KeyMap::defaults();
                 fill_keys(&get_text(item(s.content, ID_KEYFILTER)));
             }
-        }
         _ => {}
     }
 }
@@ -1161,7 +1159,7 @@ fn build_formats() -> i32 {
     let on = get(&s.work, "assoc_context_menu").as_bool().unwrap_or(true);
     checkbox(p, "Add \"Play with PlayForge\" and \"Add to PlayForge playlist\" to Explorer's right-click menu (also for folders)", bx, 102, bw, 3114, on);
     unsafe {
-        SetWindowLongW(item(p, 3114), GWL_STYLE, GetWindowLongW(item(p, 3114), GWL_STYLE) | BS_MULTILINE as i32);
+        SetWindowLongW(item(p, 3114), GWL_STYLE, GetWindowLongW(item(p, 3114), GWL_STYLE) | BS_MULTILINE);
     }
     move_win(item(p, 3114), sc(bx, dpi), sc(102, dpi), sc(bw, dpi), sc(40, dpi));
     button(p, "Preview changes (dry run)", bx, 152, bw, 3115, false);

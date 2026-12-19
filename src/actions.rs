@@ -305,7 +305,7 @@ impl App {
                 let rgba = img.into_rgba8();
                 let (w_, h) = rgba.dimensions();
                 let mut bgra = rgba.into_raw();
-                for px in bgra.chunks_exact_mut(4) {
+                for px in bgra.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);
                 }
                 if set_clipboard_image(self.hwnd, w_, h, &bgra) {
@@ -1029,7 +1029,7 @@ impl App {
             }
         } else if in_range(FAV_BASE) {
             if let Some(f) = self.s.favorites.get((id - FAV_BASE) as usize).cloned() {
-                self.open_paths(&[f.path.clone()]);
+                self.open_paths(std::slice::from_ref(&f.path));
                 if f.position > 0.0 {
                     self.resume_pending = Some(f.position);
                     if let Some(m) = self.m() {

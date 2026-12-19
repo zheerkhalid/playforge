@@ -88,6 +88,7 @@ pub fn run(owner: HWND, title: &str, d: &mut Dlg) -> isize {
 }
 
 /// Creates a control in a dialog; coordinates are 96-DPI pixels.
+#[allow(clippy::too_many_arguments)]
 pub fn ctl(dlg: HWND, class: PCWSTR, text: &str, style: u32, x: i32, y: i32, w_: i32, h: i32, id: i32) -> HWND {
     let dpi = dpi_of(dlg);
     // Pages inside a dialog have no font of their own: use the dialog's.

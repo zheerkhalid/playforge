@@ -3,6 +3,15 @@
 All notable changes to PlayForge are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-19
+
+### Security
+- Updated dependencies: security fixes. serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659); yanked serde versions replaced.
+
+### Changed
+- The build no longer writes into the source folder: `docs/assets/playforge-icon.png` is only refreshed when `FORGE_WRITE_DOCS_ICON` is set.
+- Code tidied for the current Rust linter (clippy); no change in behaviour.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed

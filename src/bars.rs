@@ -72,6 +72,7 @@ fn stroke_path(cv: &mut Canvas, p: &tiny_skia::Path, col: tiny_skia::Color, widt
 }
 
 /// A rounded button face with an optional 1 px inset border.
+#[allow(clippy::too_many_arguments)]
 fn button_face(cv: &mut Canvas, x: f32, y: f32, w_: f32, h: f32, r: f32, fill: Rgb, border: Option<Rgb>) {
     if let Some(p) = round_rect(x, y, w_, h, r) {
         fill_path(cv, &p, fill.sk());
@@ -566,7 +567,7 @@ fn external_logo(a: &mut App) -> Option<tiny_skia::Pixmap> {
     let img = image::open(&a.s.logo_file).ok()?.into_rgba8();
     let (w_, h) = img.dimensions();
     let mut data = img.into_raw();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         // Premultiply and swap to BGRA.
         let al = px[3] as u16;
         let (r, g, b) = (px[0] as u16 * al / 255, px[1] as u16 * al / 255, px[2] as u16 * al / 255);

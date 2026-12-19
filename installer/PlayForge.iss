@@ -1,7 +1,7 @@
 ; PlayForge installer (Inno Setup 6).
 
 #ifndef AppVersion
-  #define AppVersion "1.0.1"
+  #define AppVersion "1.1.2"
 #endif
 ; scripts\package.ps1 passes these (the build may live outside .\target).
 #ifndef ExeFile

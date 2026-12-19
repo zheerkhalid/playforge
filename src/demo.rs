@@ -431,7 +431,7 @@ fn grab_window(hwnd: HWND) -> Option<(RECT, i32, i32, Vec<u8>)> {
         let mut img = Vec::with_capacity((cw * ch * 4) as usize);
         for y in oy..oy + ch {
             let row = &buf[((y * ww + ox) * 4) as usize..((y * ww + ox + cw) * 4) as usize];
-            for px in row.chunks_exact(4) {
+            for px in row.as_chunks::<4>().0 {
                 img.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
         }

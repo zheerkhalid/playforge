@@ -145,6 +145,7 @@ fn load_api() -> Result<Api, String> {
             ($name:literal) => {{
                 let p = unsafe { GetProcAddress(module, PCSTR(concat!($name, "\0").as_ptr())) };
                 match p {
+                    #[allow(clippy::missing_transmute_annotations)] // the target is each field's fn type
                     Some(f) => unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(f) },
                     None => return Err(format!("{} lacks {}", path.display(), $name)),
                 }

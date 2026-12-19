@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(dead_code)]
+// Win32 and tiny-skia structs are filled field by field after `Default::default()`.
+#![allow(clippy::field_reassign_with_default)]
 //! PlayForge: a classic, fast media player for Windows on libmpv.
 
 mod actions;
