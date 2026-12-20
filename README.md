@@ -180,11 +180,24 @@ Requires Rust (stable, MSVC toolchain) on Windows.
 ```powershell
 git clone https://github.com/zheerkhalid/playforge
 cd playforge
-# libmpv: download mpv-dev-lgpl-x86_64-*.7z from https://github.com/zhongfly/mpv-winbuild/releases
-# and put libmpv-2.dll into .\mpv\
+# libmpv: downloads the pinned LGPL libmpv-2.dll from the mpv project into .\mpv\
+powershell -ExecutionPolicy Bypass -File scripts\fetch-libmpv.ps1
 cargo build --release
 # -> target\release\PlayForge.exe (finds .\mpv\libmpv-2.dll when run from the repo)
 ```
+
+### libmpv
+
+`libmpv-2.dll` is not kept in this repository. It is the **mpv project's own LGPL build**, taken from the official mpv release on GitHub at a pinned version and checksum:
+
+| | |
+|---|---|
+| Release | [mpv v0.42.0](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) |
+| File | `libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip` (built with `-Dgpl=false`, FFmpeg without GPL parts) |
+| SHA-256 of the ZIP | `8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce` |
+| SHA-256 of `libmpv-2.dll` | `94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4` |
+
+`scripts\fetch-libmpv.ps1` downloads it into `.\mpv\` and refuses it if either hash differs; `scripts\package.ps1` runs it, and so does the release workflow (`.github/workflows/release.yml`), so the DLL in the published ZIP and installer is exactly this one. To move to a newer mpv release, change the tag and the two hashes at the top of `fetch-libmpv.ps1` and update [`NOTICE`](NOTICE).
 
 The logo and icon are drawn in code at build time (`build.rs` with tiny-skia) and embedded with version info. The C runtime is linked statically. libmpv is loaded at run time (`LoadLibrary`), so the EXE has no link-time dependency on it.
 
@@ -192,7 +205,7 @@ The logo and icon are drawn in code at build time (`build.rs` with tiny-skia) an
 - `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 39 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the playlist, Stop and Close, a hostile playlist (self-including, cyclic, unsafe protocols, broken files), a long run of unplayable files, every menu, default keys, the association plan and switching between the light and dark themes.
 - `PlayForge.exe --demo` plays the same generated media (it needs FFmpeg on `PATH`, or falls back to mpv's built-in test pattern). `--demo --screenshot out.png --view panels` saves the window as a PNG (`--theme dark` for the dark theme, `--view menu` with the View menu open); the README screenshots were made this way.
 - `PlayForge.exe --assoc-dry-run` prints every registry change file associations would make, without writing anything.
-- `scripts\package.ps1` builds the release EXE, the portable ZIP and the installer into `dist\` (it honours `CARGO_TARGET_DIR`).
+- `scripts\package.ps1` builds the release EXE, the portable ZIP and the installer into `dist\` (it honours `CARGO_TARGET_DIR`). Releases are built and attested by GitHub Actions from the version tag (`.github/workflows/release.yml`).
 
 ```
 src/
@@ -222,7 +235,7 @@ src/
 
 ## ⚠️ Known limits
 
-- Windows 10 and 11, 64-bit only. The bare `PlayForge.exe` needs `libmpv-2.dll` beside it (the installer and ZIP include it). The DLL is large (about 98 MB) because it contains FFmpeg and every decoder.
+- Windows 10 and 11, 64-bit only. The bare `PlayForge.exe` needs `libmpv-2.dll` beside it (the installer and ZIP include it). The DLL is large (about 120 MB) because it contains FFmpeg and every decoder.
 - **No DVD menus**: the LGPL libmpv build has no `dvdnav`, so a DVD folder plays its main title set as files. Blu-ray folders play the longest title without menus. Encrypted discs cannot be played.
 - Web pages such as YouTube need `yt-dlp.exe` next to PlayForge or on `PATH`; it is not included.
 - No DirectShow filters, madVR or EVR renderers, TV tuner / capture devices or subtitle downloading. Rendering is mpv's `gpu-next` (or `gpu`) output.

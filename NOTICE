@@ -25,11 +25,16 @@ licence.
 
 Source code
 -----------
-The exact build used is the "mpv-dev-lgpl-x86_64-20261205-git-2a106158fb"
-release of https://github.com/zhongfly/mpv-winbuild (mpv v0.42.0-255-g2a106158f,
-FFmpeg N-129564-g66ebd818e). The complete corresponding source code is
-available from:
-  https://github.com/zhongfly/mpv-winbuild/releases
+libmpv-2.dll is the mpv project's own LGPL build of mpv v0.42.0
+("libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip" from
+https://github.com/mpv-player/mpv/releases/tag/v0.42.0, archive SHA-256
+8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce,
+libmpv-2.dll SHA-256
+94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4).
+scripts/fetch-libmpv.ps1 downloads it and checks both hashes; the release
+builds on GitHub Actions use it unchanged. Its licence text is included as
+LICENSE.libmpv.txt. The complete corresponding source code is available from:
+  https://github.com/mpv-player/mpv/releases/tag/v0.42.0
   https://github.com/mpv-player/mpv
   https://git.ffmpeg.org/ffmpeg.git
 If you cannot obtain the source this way, open an issue at

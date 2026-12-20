@@ -55,6 +55,8 @@ Source: "{#MpvDll}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\shaders\*.glsl"; DestDir: "{app}\shaders"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignoreversion
+; libmpv's licence, written by scripts\fetch-libmpv.ps1 next to the DLL.
+Source: "..\mpv\LICENSE.LGPL.txt"; DestDir: "{app}"; DestName: "LICENSE.libmpv.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\PlayForge"; Filename: "{app}\PlayForge.exe"
