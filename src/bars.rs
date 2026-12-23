@@ -729,9 +729,11 @@ pub unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                             a.seek_abs(t, false);
                             invalidate(hwnd);
                         }
+                        let mut pt = POINT { x, y: 0 };
+                        let _ = ClientToScreen(hwnd, &mut pt);
+                        let tip_h = if a.s.seekbar_preview_time { a.sc(28) } else { a.sc(4) };
+                        a.preview_at(t, pt.x, pt.y - tip_h);
                         if a.s.seekbar_preview_time {
-                            let mut pt = POINT { x, y: 0 };
-                            let _ = ClientToScreen(hwnd, &mut pt);
                             let chap = a.st.chapters.iter().rev().find(|(ct, _)| *ct <= t).map(|(_, n)| n.clone());
                             let text = match chap {
                                 Some(n) if a.st.chapters.len() > 1 => format!("{}  {}", fmt_time(t, false), n),
@@ -780,6 +782,7 @@ pub unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         0x02A3 => {
             // WM_MOUSELEAVE
             hide_tip(a);
+            a.preview_hide();
             if a.tool_hover.is_some() {
                 a.tool_hover = None;
                 invalidate(hwnd);
@@ -793,6 +796,7 @@ pub unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 ID_SEEK => {
                     if a.st.loaded && a.st.dur > 0.0 {
                         a.seek_drag = true;
+                        a.preview_hide();
                         SetCapture(hwnd);
                         let t = seek_x_to_pos(a, x, w_, h);
                         a.seek_abs(t, false);

@@ -207,6 +207,8 @@ pub struct Settings {
     pub video_click_drags_window: bool,
     pub scroll_seek_on_seekbar: bool,
     pub seekbar_preview_time: bool,
+    /// A small picture of that moment above the time (local video files).
+    pub seekbar_preview_image: bool,
 
     // Formats (the extensions the user picked; registration is in assoc.rs)
     pub assoc_exts: Vec<String>,
@@ -373,6 +375,7 @@ impl Default for Settings {
             video_click_drags_window: true,
             scroll_seek_on_seekbar: true,
             seekbar_preview_time: true,
+            seekbar_preview_image: true,
 
             assoc_exts: Vec::new(),
             assoc_context_menu: true,
@@ -428,6 +431,29 @@ pub fn settings_dir() -> PathBuf {
     base.join("PlayForge")
 }
 
+/// Reads and parses a file of ours. A file that is there but cannot be used is
+/// copied to `<name>.json.bad` first, because a new one is saved over it later.
+pub fn read_kept<T>(path: &Path, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let mut read = std::fs::read(path);
+    for _ in 0..10 {
+        // Held for a moment by a virus scanner or another PlayForge.
+        match &read {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                read = std::fs::read(path);
+            }
+            _ => break,
+        }
+    }
+    let bytes = read.ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let v = parse(&text);
+    if v.is_none() || matches!(text, std::borrow::Cow::Owned(_)) {
+        let _ = std::fs::copy(path, path.with_extension("json.bad"));
+    }
+    v
+}
+
 pub fn is_portable() -> bool {
     settings_dir() == crate::mpv::exe_dir()
 }
@@ -442,14 +468,7 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Settings {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_json(&text).unwrap_or_else(|_| {
-                // Keep the unreadable file: the defaults are saved over it on exit.
-                let _ = std::fs::copy(path, path.with_extension("json.bad"));
-                Settings::default()
-            }),
-            Err(_) => Settings::default(),
-        }
+        read_kept(path, |text| Self::from_json(text).ok()).unwrap_or_default()
     }
 
     /// Reads settings JSON, keeping defaults for anything missing.
@@ -573,6 +592,13 @@ mod tests {
         std::fs::write(&p, "{ broken").unwrap();
         assert_eq!(Settings::load_from(&p).volume, Settings::default().volume);
         assert_eq!(std::fs::read_to_string(p.with_extension("json.bad")).unwrap(), "{ broken");
+        // One damaged byte: the rest of the settings still counts, and a copy is kept.
+        let mut bytes = text.replace("b.mkv", "?.mkv").into_bytes();
+        let at = bytes.iter().position(|&b| b == b'?').unwrap();
+        bytes[at] = 0xE9;
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(Settings::load_from(&p).volume, 42.0);
+        assert_eq!(std::fs::read(p.with_extension("json.bad")).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(dir);
     }
 

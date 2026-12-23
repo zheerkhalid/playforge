@@ -149,6 +149,10 @@ impl App {
             return;
         }
         self.st.stopped = false;
+        if !p && self.st.eof {
+            // At the end: start over.
+            self.seek_abs(0.0, true);
+        }
         if let Some(m) = self.m() {
             let _ = m.set_flag("pause", p);
         }
@@ -484,6 +488,12 @@ impl App {
             Reopen => {
                 if let Some(c) = self.pl.current {
                     self.play_index(c);
+                } else if let Some(p) = self.s.recent.first().cloned() {
+                    // After Close: the file that was closed.
+                    match self.pl.entries.iter().position(|e| e.path == p) {
+                        Some(i) => self.play_index(i),
+                        None => self.open_paths(&[p]),
+                    }
                 }
             }
             OpenLocation => {

@@ -128,7 +128,7 @@ pub fn pages() -> Vec<Page> {
                 Int("resume_min_seconds", "Only for positions after (seconds)", 0, 3600),
                 Check("remember_playlist", "Remember the last playlist"),
                 Group("Windows integration"),
-                Check("taskbar_buttons", "Play/pause, previous and next buttons in the taskbar preview"),
+                Check("taskbar_buttons", "Play/pause, previous and next buttons in the taskbar preview (after a restart)"),
                 Check("tray_progress", "Show progress on the taskbar button"),
                 Check("smtc", "Windows media controls and \"now playing\" (media keys, lock screen)"),
                 Check("global_media_keys", "Media keys work when PlayForge is in the background"),
@@ -178,6 +178,7 @@ pub fn pages() -> Vec<Page> {
                 Int("jump_large_ms", "Large jump (ms)", 10, 3_600_000),
                 Check("fast_seek", "Fast seek (to the nearest keyframe)"),
                 Check("scroll_seek_on_seekbar", "Mouse wheel over the seek bar seeks"),
+                Check("seekbar_preview_image", "Show a small picture above the seek bar (local videos)"),
                 Check("seekbar_preview_time", "Show the time under the mouse on the seek bar"),
                 Group("Default tracks"),
                 Text("audio_lang", "Preferred audio languages (e.g. ku,ckb,ar,en)"),
@@ -1442,6 +1443,9 @@ unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_NOTIFY => {
             let hdr = &*(lp.0 as *const NMHDR);
+            if let Some(r) = crate::theme::check_box_draw(hdr, lp) {
+                return LRESULT(r);
+            }
             match s.pages[s.page].custom {
                 Custom::Keys if hdr.idFrom == ID_KEYLIST as usize => {
                     if hdr.code == NM_DBLCLK || hdr.code == NM_RETURN {

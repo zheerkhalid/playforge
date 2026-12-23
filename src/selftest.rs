@@ -156,6 +156,10 @@ fn steps() -> Vec<Step> {
                 if count("video") != 1 || count("audio") != 2 || count("sub") < 2 {
                     return Err(format!("tracks v{} a{} s{}", count("video"), count("audio"), count("sub")));
                 }
+                // The self-test must stay silent.
+                if s(a, "current-ao")? != "null" {
+                    return Err("audio output is not the null one".into());
+                }
                 if a.st.chapters.len() != 3 || a.st.chapters[1].1 != "Middle" {
                     return Err(format!("chapters {:?}", a.st.chapters));
                 }
@@ -430,6 +434,35 @@ fn steps() -> Vec<Step> {
             timeout_ms: 3000,
         },
         Step {
+            name: "picture above the seek bar, main film untouched",
+            act: |a, mem| {
+                *mem = a.mpv.as_ref().and_then(|m| m.get_f64("time-pos")).unwrap_or(-1.0);
+                crate::demo::hover_seek_bar(a, 25.0);
+                crate::demo::hover_seek_bar(a, 2.0);
+                crate::demo::hover_seek_bar(a, 21.0);
+            },
+            check: |a, mem| {
+                let (visible, t) = a.preview_shown().ok_or("no preview")?;
+                if !visible {
+                    return Err("preview not visible".into());
+                }
+                // The nearest keyframe before 0:21; the first wishes are overtaken.
+                if !(12.0..=21.1).contains(&t) {
+                    return Err(format!("preview shows {t:.2}"));
+                }
+                near(f(a, "time-pos")?, mem, 0.01, "time-pos")
+            },
+            timeout_ms: 15000,
+        },
+        Step {
+            name: "the picture goes away with the mouse",
+            act: |a, _| unsafe {
+                SendMessageW(a.seek, 0x02A3, WPARAM(0), LPARAM(0));
+            },
+            check: |a, _| if unsafe { IsWindowVisible(a.preview.wnd) }.as_bool() { Err("still visible".into()) } else { Ok(()) },
+            timeout_ms: 1000,
+        },
+        Step {
             name: "screenshot to file",
             act: |a, _| {
                 a.s.screenshot_dir = run().dir.join("shots").to_string_lossy().to_string();
@@ -495,6 +528,39 @@ fn steps() -> Vec<Step> {
             timeout_ms: 3000,
         },
         Step {
+            name: "double-click goes full screen without pausing",
+            act: |a, _| {
+                if let Some(m) = &a.mpv {
+                    let _ = m.set_flag("pause", false);
+                }
+                a.st.paused = false;
+                double_click(a);
+            },
+            check: |a, _| if a.fullscreen && m(a)?.get_flag("pause") == Some(false) { Ok(()) } else { Err(format!("full screen {}, paused {:?}", a.fullscreen, m(a)?.get_flag("pause"))) },
+            timeout_ms: 3000,
+        },
+        Step {
+            name: "and back",
+            act: |a, _| double_click(a),
+            check: |a, _| if !a.fullscreen && m(a)?.get_flag("pause") == Some(false) { Ok(()) } else { Err("still full screen or paused".into()) },
+            timeout_ms: 3000,
+        },
+        Step {
+            name: "plays to the end",
+            act: |a, _| a.seek_abs(29.5, true),
+            check: |a, _| if a.st.eof { Ok(()) } else { Err("not at the end".into()) },
+            timeout_ms: 5000,
+        },
+        Step {
+            name: "Play at the end starts over",
+            act: |a, _| a.exec(Cmd::Play),
+            check: |a, _| {
+                let t = f(a, "time-pos")?;
+                if t < 5.0 && m(a)?.get_flag("pause") == Some(false) { Ok(()) } else { Err(format!("at {t:.2}, paused {:?}", m(a)?.get_flag("pause"))) }
+            },
+            timeout_ms: 3000,
+        },
+        Step {
             name: "playlist: next file",
             act: |a, _| a.exec(Cmd::NextFile),
             check: |a, _| {
@@ -528,6 +594,53 @@ fn steps() -> Vec<Step> {
             act: |a, _| a.exec(Cmd::Close),
             check: |a, _| if !a.st.loaded && s(a, "idle-active")? == "yes" { Ok(()) } else { Err("still loaded".into()) },
             timeout_ms: 3000,
+        },
+        Step {
+            name: "Reopen File after Close",
+            act: |a, _| {
+                a.s.recent = vec![run().dir.join("demo-bars.mp4").to_string_lossy().to_string()];
+                a.exec(Cmd::Reopen);
+            },
+            check: |a, _| ends(a, "demo-bars.mp4"),
+            timeout_ms: 8000,
+        },
+        Step {
+            name: "a film and its subtitle file opened together",
+            act: |a, _| {
+                let d = run().dir.clone();
+                a.open_paths(&["demo-arabic.srt", "demo-bars.mp4"].map(|n| d.join(n).to_string_lossy().to_string()));
+            },
+            check: |a, _| {
+                ends(a, "demo-bars.mp4")?;
+                let subs: Vec<_> = a.st.tracks.iter().filter(|t| t.kind == "sub").collect();
+                if a.pl.len() == 1 && subs.len() == 1 && subs[0].selected && subs[0].external_filename.ends_with("demo-arabic.srt") { Ok(()) } else { Err(format!("{} entries, subtitles {subs:?}", a.pl.len())) }
+            },
+            timeout_ms: 8000,
+        },
+        Step {
+            name: "files selected together in Explorer make one playlist",
+            act: |a, _| {
+                a.burst = None;
+                for n in ["demo-film.mkv", "demo-tone.mka", "demo-arabic.srt", "demo-bars.mp4"] {
+                    let p = run().dir.join(n).to_string_lossy().to_string();
+                    a.open_handed_over(&[p]);
+                }
+            },
+            check: |a, _| {
+                ends(a, "demo-film.mkv")?;
+                let names: Vec<String> = a.pl.entries.iter().map(|e| e.display()).collect();
+                if names == ["demo-bars.mp4", "demo-film.mkv", "demo-tone.mka"] && a.pl.current == Some(1) { Ok(()) } else { Err(format!("playlist {names:?}, current {:?}", a.pl.current)) }
+            },
+            timeout_ms: 8000,
+        },
+        Step {
+            name: "Next after the playing entry was removed",
+            act: |a, _| {
+                a.pl.remove(1);
+                a.exec(Cmd::NextFile);
+            },
+            check: |a, _| ends(a, "demo-tone.mka"),
+            timeout_ms: 8000,
         },
         Step {
             name: "hostile playlist: self-include, cycles, unsafe protocols, broken files",
@@ -667,6 +780,16 @@ pub fn step(a: &mut App) {
                 r.idx += 1;
                 r.acted = None;
             }
+        }
+    }
+}
+
+/// The messages of a double click, sent to our own video window only.
+fn double_click(a: &App) {
+    let at = LPARAM(20 | (20 << 16));
+    for msg in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
+        unsafe {
+            SendMessageW(a.video, msg, WPARAM(0), at);
         }
     }
 }

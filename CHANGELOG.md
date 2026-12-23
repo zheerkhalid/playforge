@@ -3,6 +3,41 @@
 All notable changes to PlayForge are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-23
+
+### Added
+- **A picture above the seek bar.** Rest the mouse on the seek bar and a small picture shows the scene at that moment, above the time. Local videos only; turn it off in Options > Playback > Seeking.
+- **Several files selected in Explorer open as one playlist**, sorted by name. Before, each file replaced the one before it, or a second player opened.
+- **Subtitle files opened or dropped together with videos are used.** With one video the subtitle is loaded into it; with several, each goes with the video of the same name. Before, they ended up in the playlist as files that cannot be played.
+
+### Fixed: position, playlist and settings
+- The remembered position of a file could be lost: Next pressed twice, or Enter in the playlist, stored the old file's position under the new file, and Stop replaced the position with 0:00 after a few seconds.
+- Settings, volume, playlist and position were not saved when Windows was shut down or restarted with PlayForge open.
+- Closing in full screen forgot the size and place of the window.
+- One damaged byte in the settings file, or a moment when it could not be read, reset every setting. The rest is now kept, and a file that cannot be used is copied to `settings.json.bad`. The history file is treated the same way.
+- Removing the playing file from the playlist made Next start again from the top.
+- Shuffle: files could be skipped or played twice when it was turned on during playback, when files were added, removed or moved, or after Apply in Options. The saved Shuffle setting was ignored at the start.
+- Playlist files in UTF-16 or in an older Windows code page showed wrong names, and `file:` addresses with `%20` or on a network share did not open. A failed save no longer destroys the old playlist file.
+
+### Fixed: playback and window
+- Dark theme: the labels of all check boxes in Options were black on dark and could hardly be read.
+- A double-click for full screen also paused the video.
+- Play on the toolbar, on a media key or in the web remote did nothing at the end of a file. It now starts over, like Play / Pause.
+- *Reopen File* works after *Close*.
+- The saved Deinterlace setting and "Keep the screen on while a video plays" were not passed to the video engine.
+- Extra subtitle folders with a drive letter, such as `D:\Subs`, were never searched.
+- Opening a folder with a link that leads back to a folder above it could add the same files again and again.
+
+### Fixed: web remote
+- A specially made address could crash the player, before the token was checked.
+- An idle browser connection held up the remote for five seconds.
+- Changing a web setting could fail with "cannot listen" on the same port.
+- The volume slider no longer jumps back while you drag it.
+
+### Changed
+- `--selftest` and `--screenshot` runs make no sound, stay behind other windows and never take files meant for the open player.
+- Unit tests: 43. Self-test: 49 checks.
+
 ## [1.1.2] - 2026-12-19
 
 ### Security

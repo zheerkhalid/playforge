@@ -103,6 +103,14 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// Does this folder link (junction, symbolic link) lead to a folder it is inside of?
+fn leads_up(link: &Path) -> bool {
+    match (std::fs::canonicalize(link), link.parent().map(std::fs::canonicalize)) {
+        (Ok(target), Some(Ok(parent))) => parent.starts_with(&target),
+        _ => true,
+    }
+}
+
 /// Media files in a folder (not recursive), naturally sorted.
 pub fn scan_folder(dir: &Path, recursive: bool) -> Vec<String> {
     let mut out = Vec::new();
@@ -114,7 +122,8 @@ pub fn scan_folder(dir: &Path, recursive: bool) -> Vec<String> {
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
-                if recursive {
+                // A link back to a folder above would be walked again and again.
+                if recursive && !(e.file_type().is_ok_and(|t| t.is_symlink()) && leads_up(&p)) {
                     subdirs.push(p);
                 }
             } else {
@@ -132,13 +141,52 @@ pub fn scan_folder(dir: &Path, recursive: bool) -> Vec<String> {
     out
 }
 
+/// The path in a `file:` address (`file:///C:/My%20Films/a.mkv`,
+/// `file://server/share/a.mkv`); None for anything else.
+pub fn file_url_path(l: &str) -> Option<String> {
+    if url_scheme(l).as_deref() != Some("file") {
+        return None;
+    }
+    let rest = l.trim().split_once("://")?.1;
+    let to_path = |s: &str| {
+        let s = s.replace('/', "\\");
+        match s.strip_prefix('\\') {
+            Some(local) => local.to_string(),
+            None => match s.strip_prefix("localhost\\") {
+                Some(local) => local.to_string(),
+                None => format!("\\\\{s}"),
+            },
+        }
+    };
+    let b = rest.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16)).map(|d| d as u8);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push(h * 16 + l);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    let raw = to_path(rest);
+    let decoded = String::from_utf8(out).map(|s| to_path(&s)).unwrap_or_else(|_| raw.clone());
+    // Some programs write the name as it is, with a real "%20" in it.
+    Some(if decoded != raw && !Path::new(&decoded).exists() && Path::new(&raw).exists() { raw } else { decoded })
+}
+
 /// Resolves a playlist line relative to the playlist's folder.
 fn resolve(base: &Path, line: &str) -> String {
     let l = line.trim();
     if is_url(l) || url_scheme(l).is_some_and(|s| s != "file") {
         return l.to_string();
     }
-    let l = l.strip_prefix("file:///").map(|s| s.replace('/', "\\")).unwrap_or_else(|| l.to_string());
+    let l = file_url_path(l).unwrap_or_else(|| l.to_string());
     let p = Path::new(&l);
     if p.is_absolute() {
         l
@@ -207,13 +255,36 @@ pub fn parse_playlist(text: &str, base: &Path, ext: &str) -> Vec<(String, Option
     out
 }
 
+/// Text of a playlist file: UTF-8, UTF-16 with a byte order mark, or else the
+/// code page Windows uses for old programs.
+fn decode_text(b: &[u8]) -> String {
+    let utf16 = |f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b[2..].as_chunks::<2>().0.iter().map(|p| f(*p)).collect::<Vec<u16>>());
+    if b.starts_with(&[0xFF, 0xFE]) {
+        return utf16(u16::from_le_bytes);
+    }
+    if b.starts_with(&[0xFE, 0xFF]) {
+        return utf16(u16::from_be_bytes);
+    }
+    if let Ok(s) = std::str::from_utf8(b) {
+        return s.to_string();
+    }
+    use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+    let mut w = vec![0u16; b.len()];
+    let n = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w)) };
+    if n > 0 {
+        String::from_utf16_lossy(&w[..n as usize])
+    } else {
+        b.iter().map(|&c| c as char).collect()
+    }
+}
+
 pub fn load_playlist_file(path: &Path) -> Result<Vec<(String, Option<String>)>, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_PLAYLIST_BYTES {
         return Err(format!("the file is too large for a playlist ({} MB)", size / (1024 * 1024)));
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
+    let text = decode_text(&bytes);
     let base = path.parent().unwrap_or(Path::new("."));
     Ok(parse_playlist(&text, base, &ext_of(&path.to_string_lossy())))
 }
@@ -282,6 +353,9 @@ pub struct Playlist {
     /// Play order when shuffled (indexes into `entries`).
     order: Vec<usize>,
     seed: u64,
+    /// Where in `order` the playing entry was when it was removed from the list,
+    /// so Next goes on from there instead of from the top.
+    gap: Option<usize>,
     /// Bumped by every change to `entries`, so views can tell when to rebuild.
     pub gen: u64,
 }
@@ -296,9 +370,15 @@ impl Playlist {
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.current = None;
+        self.unselect();
         self.order.clear();
         self.gen += 1;
+    }
+
+    /// Nothing is playing any more; Next starts at the top again.
+    pub fn unselect(&mut self) {
+        self.current = None;
+        self.gap = None;
     }
 
     pub fn add(&mut self, path: &str) {
@@ -318,10 +398,12 @@ impl Playlist {
             return;
         }
         self.gen += 1;
+        self.order.extend(start..self.entries.len());
         if self.shuffle {
-            self.reshuffle();
-        } else {
-            self.order.extend(start..self.entries.len());
+            // Mix the new entries into what is still to come; what was already
+            // played stays played.
+            let from = self.pos_in_order().map(|p| p + 1).or(self.gap).unwrap_or(0);
+            self.mix(from);
         }
     }
 
@@ -336,12 +418,20 @@ impl Playlist {
         }
         self.entries.remove(idx);
         self.gen += 1;
-        self.current = match self.current {
-            Some(c) if c == idx => None,
-            Some(c) if c > idx => Some(c - 1),
-            c => c,
-        };
-        self.reshuffle();
+        let pos = self.order.iter().position(|&i| i == idx).unwrap_or(0);
+        self.order.remove(pos);
+        for i in self.order.iter_mut().filter(|i| **i > idx) {
+            *i -= 1;
+        }
+        match self.current {
+            Some(c) if c == idx => {
+                self.current = None;
+                self.gap = Some(pos);
+            }
+            Some(c) if c > idx => self.current = Some(c - 1),
+            Some(_) => {}
+            None => self.gap = self.gap.map(|g| if pos < g { g - 1 } else { g }),
+        }
     }
 
     /// Moves an entry up (-1) or down (+1); returns its new index.
@@ -357,8 +447,8 @@ impl Playlist {
         let e = self.entries.remove(idx);
         self.entries.insert(to, e);
         self.gen += 1;
-        if let Some(c) = self.current {
-            self.current = Some(if c == idx {
+        let moved = |c: usize| {
+            if c == idx {
                 to
             } else if idx < c && to >= c {
                 c - 1
@@ -366,9 +456,14 @@ impl Playlist {
                 c + 1
             } else {
                 c
-            });
+            }
+        };
+        self.current = self.current.map(moved);
+        if self.shuffle {
+            for i in self.order.iter_mut() {
+                *i = moved(*i);
+            }
         }
-        self.reshuffle();
         to
     }
 
@@ -381,26 +476,53 @@ impl Playlist {
     }
 
     pub fn set_shuffle(&mut self, on: bool) {
+        if on == self.shuffle {
+            return;
+        }
         self.shuffle = on;
         self.reshuffle();
     }
 
+    /// Makes `idx` the playing entry. When shuffled, an entry picked from further
+    /// on moves up to here, so that the ones in between still come.
+    pub fn select(&mut self, idx: usize) {
+        let here = self.pos_in_order().map(|p| p + 1).or(self.gap).unwrap_or(0);
+        if let Some(q) = self.order.iter().position(|&i| i == idx).filter(|&q| self.shuffle && q > here) {
+            self.order[here..=q].rotate_right(1);
+        }
+        self.current = Some(idx);
+        self.gap = None;
+    }
+
     fn reshuffle(&mut self) {
-        let n = self.entries.len();
-        self.order = (0..n).collect();
-        if self.shuffle && n > 1 {
-            if self.seed == 0 {
-                self.seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
-            }
-            let mut x = self.seed;
-            for i in (1..n).rev() {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                let j = (x % (i as u64 + 1)) as usize;
-                self.order.swap(i, j);
+        self.order = (0..self.entries.len()).collect();
+        self.gap = None;
+        if self.shuffle {
+            self.mix(0);
+            // The playing entry comes first: whatever is before it in the order
+            // would never be played.
+            if let Some(p) = self.pos_in_order() {
+                self.order.swap(0, p);
             }
         }
+    }
+
+    /// Shuffles `order[from..]`.
+    fn mix(&mut self, from: usize) {
+        if self.seed == 0 {
+            self.seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
+        }
+        let from = from.min(self.order.len());
+        let part = &mut self.order[from..];
+        let mut x = self.seed;
+        for i in (1..part.len()).rev() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let j = (x % (i as u64 + 1)) as usize;
+            part.swap(i, j);
+        }
+        self.seed = x;
     }
 
     fn pos_in_order(&self) -> Option<usize> {
@@ -413,7 +535,10 @@ impl Playlist {
             return None;
         }
         match self.pos_in_order() {
-            None => self.order.first().copied(),
+            None => match self.gap {
+                Some(g) if g >= self.order.len() => wrap.then(|| self.order[0]),
+                g => Some(self.order[g.unwrap_or(0)]),
+            },
             Some(p) if p + 1 < self.order.len() => Some(self.order[p + 1]),
             Some(_) => wrap.then(|| self.order[0]),
         }
@@ -424,7 +549,11 @@ impl Playlist {
             return None;
         }
         match self.pos_in_order() {
-            None => self.order.first().copied(),
+            None => match self.gap {
+                Some(0) => wrap.then(|| *self.order.last().unwrap()),
+                Some(g) => Some(self.order[g.min(self.order.len()) - 1]),
+                None => self.order.first().copied(),
+            },
             Some(0) => wrap.then(|| *self.order.last().unwrap()),
             Some(p) => Some(self.order[p - 1]),
         }
@@ -438,7 +567,7 @@ impl Playlist {
         let mut s = String::from("#EXTM3U\r\n");
         for e in &self.entries {
             let secs = e.duration.map(|d| d.round() as i64).unwrap_or(-1);
-            s.push_str(&format!("#EXTINF:{},{}\r\n{}\r\n", secs, e.display(), e.path));
+            s.push_str(&format!("#EXTINF:{},{}\r\n{}\r\n", secs, one_line(&e.display()), e.path));
         }
         s
     }
@@ -447,7 +576,7 @@ impl Playlist {
         let mut s = String::from("[playlist]\r\n");
         for (i, e) in self.entries.iter().enumerate() {
             let n = i + 1;
-            s.push_str(&format!("File{n}={}\r\nTitle{n}={}\r\n", e.path, e.display()));
+            s.push_str(&format!("File{n}={}\r\nTitle{n}={}\r\n", e.path, one_line(&e.display())));
             if let Some(d) = e.duration {
                 s.push_str(&format!("Length{n}={}\r\n", d.round() as i64));
             }
@@ -464,8 +593,20 @@ impl Playlist {
             bytes.extend_from_slice(b"\xEF\xBB\xBF");
         }
         bytes.extend_from_slice(text.as_bytes());
-        std::fs::write(path, bytes).map_err(|e| e.to_string())
+        // Through a temporary file: a full disk must not cost the old playlist.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
     }
+}
+
+/// A title as one line: a line break inside it would become a bogus entry.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// For a DVD or Blu-ray folder: what to play. Returns the files (DVD: the VOBs of
@@ -574,6 +715,117 @@ mod tests {
         pl.remove(0);
         assert_eq!(pl.current, Some(0));
         assert_eq!(pl.entries[0].path, "f2.mp4");
+    }
+
+    #[test]
+    fn next_goes_on_after_the_playing_entry_was_removed() {
+        let mut pl = Playlist::default();
+        pl.extend((0..5).map(|i| Entry::new(&format!("f{i}.mp4"))));
+        pl.current = Some(2);
+        pl.remove(2);
+        assert_eq!(pl.current, None);
+        let name = |pl: &Playlist, i: Option<usize>| i.map(|i| pl.entries[i].path.clone());
+        assert_eq!(name(&pl, pl.next_index(false)).as_deref(), Some("f3.mp4"));
+        assert_eq!(name(&pl, pl.prev_index(false)).as_deref(), Some("f1.mp4"));
+        // Removing an earlier entry too keeps the place.
+        pl.remove(0);
+        assert_eq!(name(&pl, pl.next_index(false)).as_deref(), Some("f3.mp4"));
+        // The last one removed: the list is over.
+        pl.current = Some(2);
+        pl.remove(2);
+        assert_eq!(pl.next_index(false), None);
+        assert_eq!(pl.next_index(true), Some(0));
+        // After Close, Next starts at the top.
+        pl.unselect();
+        assert_eq!(pl.next_index(false), Some(0));
+    }
+
+    #[test]
+    fn shuffle_misses_nothing_and_repeats_nothing() {
+        let play_rest = |pl: &mut Playlist| {
+            let mut names = vec![pl.entries[pl.current.unwrap()].path.clone()];
+            while let Some(n) = pl.next_index(false) {
+                pl.current = Some(n);
+                names.push(pl.entries[n].path.clone());
+            }
+            names
+        };
+        for round in 0..20 {
+            let mut pl = Playlist::default();
+            pl.extend((0..8).map(|i| Entry::new(&format!("{i}"))));
+            pl.current = Some(5);
+            pl.set_shuffle(true);
+            let mut seen = play_rest(&mut pl);
+            seen.sort();
+            assert_eq!(seen.len(), 8, "round {round}: entries before the playing one were skipped");
+            // Adding, removing and moving halfway keeps played entries played.
+            pl.unselect();
+            pl.set_shuffle(false);
+            pl.set_shuffle(true);
+            pl.select(3);
+            let mut played = vec!["3".to_string()];
+            for k in 0..3 {
+                // The second one is picked by hand from the end of the list.
+                let next = if k == 1 { *pl.order.last().unwrap() } else { pl.next_index(false).unwrap() };
+                pl.select(next);
+                played.push(pl.entries[pl.current.unwrap()].path.clone());
+            }
+            pl.add("new");
+            pl.move_entry(0, 1);
+            let gone = (0..pl.len()).find(|&i| !played.contains(&pl.entries[i].path) && pl.entries[i].path != "new").unwrap();
+            pl.remove(gone);
+            let mut all: Vec<String> = played[..3].to_vec();
+            all.extend(play_rest(&mut pl));
+            assert_eq!(all.len(), 8, "{all:?}");
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), 8, "something was played twice");
+        }
+    }
+
+    #[test]
+    fn file_addresses_and_encodings() {
+        assert_eq!(file_url_path("file:///C:/My%20Films/%DA%A9%D9%88%D8%B1%D8%AF%DB%8C.mkv").as_deref(), Some("C:\\My Films\\کوردی.mkv"));
+        assert_eq!(file_url_path("FILE://localhost/D:/a.mkv").as_deref(), Some("D:\\a.mkv"));
+        assert_eq!(file_url_path("file://nas/films/a.mkv").as_deref(), Some("\\\\nas\\films\\a.mkv"));
+        assert_eq!(file_url_path("file:///C:/100%.mkv").as_deref(), Some("C:\\100%.mkv"));
+        assert_eq!(file_url_path("C:\\a.mkv"), None);
+        let text = "#EXTM3U\r\nفیلم.mkv\r\n";
+        let le: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        assert_eq!(decode_text(&le), text);
+        assert_eq!(decode_text(&be), text);
+        assert_eq!(decode_text(text.as_bytes()), text);
+        // Old single-byte text still gives one entry per line.
+        assert_eq!(decode_text(b"caf\xE9.mp3\r\nb.mp3").lines().count(), 2);
+    }
+
+    #[test]
+    fn titles_with_line_breaks_stay_one_entry() {
+        let mut pl = Playlist::default();
+        pl.add_entry(Entry { path: "C:\\a.mkv".into(), title: Some("One\r\nC:\\evil.mkv".into()), duration: None });
+        for (text, ext) in [(pl.to_m3u(), "m3u"), (pl.to_pls(), "pls")] {
+            assert_eq!(parse_playlist(&text, Path::new("C:\\"), ext).len(), 1, "{ext}");
+        }
+    }
+
+    #[test]
+    fn folder_links_that_lead_up_are_not_followed() {
+        let dir = std::env::temp_dir().join(format!("pf-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(dir.join("sub").join("a.mp4"), b"x").unwrap();
+        std::fs::write(dir.join("other").join("b.mp4"), b"x").unwrap();
+        let link = |l: PathBuf, t: PathBuf| std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(l).arg(t).output().unwrap().status.success();
+        assert!(link(dir.join("sub").join("up"), dir.clone()));
+        // A link to somewhere else still counts.
+        assert!(link(dir.join("sub").join("side"), dir.join("other")));
+        let names: Vec<String> = scan_folder(&dir, true).iter().map(|p| Path::new(p).strip_prefix(&dir).unwrap().to_string_lossy().to_string()).collect();
+        let _ = std::fs::remove_dir(dir.join("sub").join("up"));
+        let _ = std::fs::remove_dir(dir.join("sub").join("side"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names, vec!["other\\b.mp4", "sub\\a.mp4", "sub\\side\\b.mp4"]);
     }
 
     #[test]

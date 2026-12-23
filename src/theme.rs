@@ -697,6 +697,71 @@ pub fn ctl_color(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     Some(LRESULT(brush(bg).0 as isize))
 }
 
+/// NM_CUSTOMDRAW of check boxes and radio buttons in the dark theme. Windows draws
+/// their labels black whatever WM_CTLCOLORSTATIC says, so they are drawn here.
+pub fn check_box_draw(hdr: &NMHDR, lp: LPARAM) -> Option<isize> {
+    if !is_dark() || hdr.code != NM_CUSTOMDRAW || !class_of(hdr.hwndFrom).eq_ignore_ascii_case("button") {
+        return None;
+    }
+    let hwnd = hdr.hwndFrom;
+    let part = match unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & 0x0f {
+        2 | 3 | 5 | 6 => BP_CHECKBOX,
+        4 | 9 => BP_RADIOBUTTON,
+        _ => return None,
+    };
+    let cd = unsafe { &*(lp.0 as *const NMCUSTOMDRAW) };
+    if cd.dwDrawStage != CDDS_PREPAINT {
+        return None;
+    }
+    let p = palette();
+    let has = |f: NMCUSTOMDRAW_DRAW_STATE_FLAGS| cd.uItemState.0 & f.0 != 0;
+    let mut r = client_rect(hwnd);
+    unsafe {
+        FillRect(cd.hdc, &r, brush(p.window_bg));
+        let mut theme = OpenThemeData(hwnd, w!("DarkMode_Explorer::Button"));
+        if theme.is_invalid() {
+            theme = OpenThemeData(hwnd, w!("Button"));
+        }
+        if theme.is_invalid() {
+            return None;
+        }
+        // Normal, hot, pressed, disabled; the same four again when checked.
+        let look = if has(CDIS_DISABLED) {
+            4
+        } else if has(CDIS_SELECTED) {
+            3
+        } else if has(CDIS_HOT) {
+            2
+        } else {
+            1
+        };
+        let checked = SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+        let state = look + if checked { 4 } else { 0 };
+        let size = GetThemePartSize(theme, cd.hdc, part.0, state, None, TS_DRAW).unwrap_or(SIZE { cx: 13, cy: 13 });
+        let top = (r.bottom - size.cy) / 2;
+        let glyph = RECT { left: 0, top, right: size.cx, bottom: top + size.cy };
+        let _ = DrawThemeBackground(theme, cd.hdc, part.0, state, &glyph, None);
+        let _ = CloseThemeData(theme);
+        let font = SendMessageW(hwnd, WM_GETFONT, WPARAM(0), LPARAM(0)).0;
+        let old = SelectObject(cd.hdc, HGDIOBJ(font as *mut _));
+        SetBkMode(cd.hdc, TRANSPARENT);
+        SetTextColor(cd.hdc, if has(CDIS_DISABLED) { p.text_dim.cr() } else { p.text.cr() });
+        r.left = size.cx + size.cx / 4;
+        let mut text = wide(&get_text(hwnd));
+        text.pop();
+        let mut need = r;
+        DrawTextW(cd.hdc, &mut text, &mut need, DT_SINGLELINE | DT_VCENTER | DT_CALCRECT);
+        DrawTextW(cd.hdc, &mut text, &mut r, DT_SINGLELINE | DT_VCENTER);
+        if has(CDIS_FOCUS) && SendMessageW(hwnd, WM_QUERYUISTATE, WPARAM(0), LPARAM(0)).0 & 1 == 0 {
+            let mid = r.bottom / 2;
+            let half = (need.bottom - need.top) / 2 + 1;
+            let _ = DrawFocusRect(cd.hdc, &RECT { left: r.left - 1, top: mid - half, right: need.right + 1, bottom: mid + half });
+        }
+        SelectObject(cd.hdc, old);
+    }
+    Some(CDRF_SKIPDEFAULT as isize)
+}
+
 pub fn is_ctl_color(msg: u32) -> bool {
     matches!(msg, WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSCROLLBAR)
 }

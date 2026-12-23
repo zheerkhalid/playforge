@@ -6,7 +6,7 @@
 use crate::app::WM_REMOTE;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
@@ -41,8 +41,12 @@ pub fn publish(a: &crate::app::App) {
     set_status(v.to_string());
 }
 
+/// Requests answered at the same time; more are dropped.
+const MAX_CLIENTS: usize = 16;
+
 pub struct WebServer {
     stop: Arc<AtomicBool>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub port: u16,
 }
 
@@ -58,7 +62,8 @@ impl WebServer {
         let stop2 = stop.clone();
         let token = token.trim().to_string();
         let h = hwnd.0 as isize;
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
+            let busy = Arc::new(AtomicUsize::new(0));
             while !stop2.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, peer)) => {
@@ -66,17 +71,31 @@ impl WebServer {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                         let local = peer.ip().is_loopback();
-                        let _ = handle(stream, h, port, local, &token, lan);
+                        // One thread each: browsers open spare connections and send
+                        // nothing on them, which must not hold up the real request.
+                        if busy.fetch_add(1, Ordering::Relaxed) >= MAX_CLIENTS {
+                            busy.fetch_sub(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        let (busy, token) = (busy.clone(), token.clone());
+                        std::thread::spawn(move || {
+                            let _ = handle(stream, h, port, local, &token, lan);
+                            busy.fetch_sub(1, Ordering::Relaxed);
+                        });
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(40)),
                 }
             }
         });
-        Ok(WebServer { stop, port })
+        Ok(WebServer { stop, thread: Mutex::new(Some(thread)), port })
     }
 
+    /// Stops listening; the port is free again when this returns.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.lock().ok().and_then(|mut t| t.take()) {
+            let _ = t.join();
+        }
     }
 }
 
@@ -101,11 +120,13 @@ fn url_decode(s: &str) -> String {
         match b[i] {
             b'+' => out.push(b' '),
             b'%' if i + 2 < b.len() => {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    out.push(v);
-                    i += 2;
-                } else {
-                    out.push(b'%');
+                // Byte by byte: slicing the text could cut a letter in two.
+                match ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+                    (Some(h), Some(l)) => {
+                        out.push((h * 16 + l) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
                 }
             }
             c => out.push(c),
@@ -307,13 +328,13 @@ const tk=new URLSearchParams(location.search).get('token')||'';const T=tk?('&tok
 function f(t){t=Math.max(0,t|0);const h=t/3600|0,m=(t/60|0)%60,s=t%60;return (h?h+':':'')+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')}
 function api(p,q){return fetch('/api/'+p+'?'+(q||'')+T,{method:'POST'})}
 document.querySelectorAll('button[data-c]').forEach(b=>b.onclick=()=>api('command','name='+b.dataset.c));
-let dur=0,drag=false;const sk=document.getElementById('seek');
+let dur=0,drag=false,vdrag=false;const sk=document.getElementById('seek');
 sk.oninput=()=>{drag=true};sk.onchange=()=>{api('seek','ms='+Math.round(sk.value/1000*dur*1000));drag=false};
-const vol=document.getElementById('vol');vol.onchange=()=>api('volume','value='+vol.value);
+const vol=document.getElementById('vol');vol.oninput=()=>{vdrag=true};vol.onchange=()=>{api('volume','value='+vol.value);vdrag=false};
 async function poll(){try{const r=await fetch('/api/status?'+T.slice(1));const s=await r.json();dur=s.duration||0;
 document.getElementById('title').textContent=s.title||'(nothing playing)';
 document.getElementById('time').textContent=f(s.position)+' / '+f(dur)+'  '+(s.state||'');
-if(!drag&&dur>0)sk.value=s.position/dur*1000;vol.max=s.volume_max||200;vol.value=s.volume;document.getElementById('v').textContent=Math.round(s.volume);
+if(!drag&&dur>0)sk.value=s.position/dur*1000;vol.max=s.volume_max||200;if(!vdrag)vol.value=s.volume;document.getElementById('v').textContent=Math.round(s.volume);
 const pl=document.getElementById('pl');pl.innerHTML='';(s.playlist||[]).forEach((n,i)=>{const li=document.createElement('li');li.textContent=n;if(i===s.current)li.className='cur';li.onclick=()=>api('play','index='+i);pl.appendChild(li)});
 }catch(e){}setTimeout(poll,1000)}poll();
 </script></body></html>"##;
@@ -347,6 +368,8 @@ mod tests {
         assert!(!token_ok(&req(&[], &[("token", "abcdefghijkx")]), false, t, true));
         assert!(token_ok(&req(&[], &[("token", t)]), false, t, true));
         assert_eq!(url_decode("a%20b+c%D8%A8"), "a b cب");
+        // Used to panic, which ended the server.
+        assert_eq!(url_decode("%€ %aب %+1 %"), "%€ %aب % 1 %");
     }
 
     #[test]
@@ -414,9 +437,11 @@ mod tests {
         let t0 = std::time::Instant::now();
         let page = get(&format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
         assert!(page.starts_with("HTTP/1.1 200"), "server still answers");
-        assert!(t0.elapsed() < Duration::from_secs(9), "an idle client held the server for {:?}", t0.elapsed());
+        assert!(t0.elapsed() < Duration::from_secs(2), "an idle client held the server for {:?}", t0.elapsed());
         drop(idle);
         srv.stop();
+        // The port can be used again at once (changing a web setting restarts the server).
+        WebServer::start(HWND::default(), port, false, "").expect("restart on the same port").stop();
         // LAN mode without a token is refused outright.
         assert!(WebServer::start(HWND::default(), port + 1, true, "").is_err());
     }

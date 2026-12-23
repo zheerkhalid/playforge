@@ -20,6 +20,7 @@ mod options;
 mod panels;
 mod player;
 mod playlist;
+mod preview;
 mod selftest;
 mod settings;
 mod smtc;
@@ -45,7 +46,7 @@ Usage: PlayForge.exe [options] [files, folders or URLs]
   --demo                play self-made demo media (does not touch your settings)
   --screenshot <png>    with --demo: capture the window to a PNG and exit
   --view <name>         what to capture: normal, playlist, panels, stats,
-                        minimal, compact, idle, menu, options, keys, or
+                        minimal, compact, idle, menu, preview, options, keys, or
                         options:<page> (any page of the Options tree)
   --theme <name>        with --demo: system, light or dark
   --selftest [folder]   run the built-in playback self-test on generated media
@@ -62,6 +63,9 @@ fn attach_console() {
 }
 
 fn absolute(p: &str) -> String {
+    if let Some(p) = playlist::file_url_path(p) {
+        return p;
+    }
     if playlist::is_url(p) {
         return p.to_string();
     }
@@ -72,11 +76,22 @@ fn absolute(p: &str) -> String {
 
 /// Hands the files to an already running PlayForge. Returns true if one took them.
 fn forward_to_running(files: &[String], add: bool) -> bool {
-    unsafe {
-        let Ok(hwnd) = FindWindowW(app::MAIN_CLASS, None) else { return false };
+    let mut after = HWND::default();
+    // More than one can be open (--new, --demo); a demo does not take files.
+    while let Ok(hwnd) = unsafe { FindWindowExW(None, after, app::MAIN_CLASS, None) } {
         if hwnd.is_invalid() {
-            return false;
+            break;
         }
+        if hand_over(hwnd, files, add) {
+            return true;
+        }
+        after = hwnd;
+    }
+    false
+}
+
+fn hand_over(hwnd: HWND, files: &[String], add: bool) -> bool {
+    unsafe {
         let mut text = String::new();
         if add {
             text.push_str("--add\n");
@@ -89,13 +104,15 @@ fn forward_to_running(files: &[String], add: bool) -> bool {
         let cds = COPYDATASTRUCT { dwData: 0x5046, cbData: text.len() as u32, lpData: text.as_ptr() as *mut _ };
         let mut result = 0usize;
         let r = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut result));
-        if files.is_empty() {
+        // 0: a demo, or a window that is still being made.
+        let taken = r.0 != 0 && result != 0;
+        if files.is_empty() && taken {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
         }
-        r.0 != 0
+        taken
     }
 }
 
@@ -222,13 +239,27 @@ fn main() {
     if !opts.demo && !new_window {
         let single = settings::Settings::load().single_instance;
         if single {
-            unsafe {
-                let m = CreateMutexW(None, false, w!("Local\\PlayForge.SingleInstance"));
-                let exists = GetLastError() == ERROR_ALREADY_EXISTS;
-                _mutex = m.ok();
-                if exists && forward_to_running(&opts.files, opts.add) {
+            // Explorer starts one process for every selected file at the same moment:
+            // all but the first wait until that one has its window.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let m = unsafe { CreateMutexW(None, false, w!("Local\\PlayForge.SingleInstance")) };
+                let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+                if !exists {
+                    _mutex = m.ok();
+                    break;
+                }
+                if forward_to_running(&opts.files, opts.add) {
                     return;
                 }
+                if std::time::Instant::now() > until {
+                    _mutex = m.ok();
+                    break;
+                }
+                if let Ok(h) = m {
+                    let _ = unsafe { CloseHandle(h) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
     }

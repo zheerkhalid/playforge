@@ -40,7 +40,11 @@ impl History {
     }
 
     pub fn load() -> History {
-        std::fs::read_to_string(Self::path()).map(|t| Self::from_json(&t)).unwrap_or_default()
+        crate::settings::read_kept(&Self::path(), |t| {
+            let h = Self::from_json(t);
+            (!h.entries.is_empty() || serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).is_ok()).then_some(h)
+        })
+        .unwrap_or_default()
     }
 
     /// Reads history JSON leniently: a BOM, a damaged entry or an impossible

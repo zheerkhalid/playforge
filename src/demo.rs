@@ -255,14 +255,26 @@ fn screenshot_step(a: &mut App, out: &Path) {
                 exit_after_capture(a);
                 return;
             }
+            if view == "preview" {
+                // The mouse over the seek bar, without moving the real one.
+                s.shot_phase = 7;
+                hover_seek_bar(a, 21.0);
+                return;
+            }
             let ok = capture_window(a.hwnd, out);
+            report_capture(out, ok);
+            exit_after_capture(a);
+        }
+        7 if since > Duration::from_millis(4500) => {
+            s.shot_phase = 8;
+            let ok = capture_with(&[a.hwnd, a.preview.wnd, a.tip], out);
             report_capture(out, ok);
             exit_after_capture(a);
         }
         5 => {
             if let Some(menu) = find_own_menu() {
                 std::thread::sleep(Duration::from_millis(400));
-                let ok = capture_with_menu(a.hwnd, menu, out);
+                let ok = capture_with(&[a.hwnd, menu], out);
                 report_capture(out, ok);
                 s.shot_phase = 6;
                 unsafe {
@@ -283,6 +295,14 @@ fn screenshot_step(a: &mut App, out: &Path) {
         }
         _ => {}
     }
+}
+
+/// Shows the time and the picture for `t` as if the mouse was there on the seek bar.
+pub fn hover_seek_bar(a: &mut App, t: f64) {
+    let r = crate::win::window_rect(a.seek);
+    let x = r.left + ((r.right - r.left) as f64 * t / a.st.dur.max(1.0)) as i32;
+    crate::bars::show_tip(a, &crate::player::fmt_time(t, false), x, r.top);
+    a.preview_at(t, x, r.top - a.sc(28));
 }
 
 fn report_capture(out: &Path, ok: bool) {
@@ -358,18 +378,18 @@ fn find_own_menu() -> Option<HWND> {
     out
 }
 
-/// The main window with the open menu drawn on top, both captured from their
-/// own windows (PrintWindow), never from the screen.
-fn capture_with_menu(main: HWND, menu: HWND, out: &Path) -> bool {
-    let (Some((mr, mw, mh, mimg)), Some((pr, pw, ph, pimg))) = (grab_window(main), grab_window(menu)) else { return false };
-    let left = mr.left.min(pr.left);
-    let top = mr.top.min(pr.top);
-    let w_ = (mr.left + mw).max(pr.left + pw) - left;
-    let h = (mr.top + mh).max(pr.top + ph) - top;
+/// The main window with a menu or a small window drawn on top, each captured from
+/// its own window (PrintWindow), never from the screen.
+fn capture_with(windows: &[HWND], out: &Path) -> bool {
+    let Some(parts) = windows.iter().map(|h| grab_window(*h)).collect::<Option<Vec<_>>>() else { return false };
+    let left = parts.iter().map(|p| p.0.left).min().unwrap_or(0);
+    let top = parts.iter().map(|p| p.0.top).min().unwrap_or(0);
+    let w_ = parts.iter().map(|p| p.0.left + p.1).max().unwrap_or(0) - left;
+    let h = parts.iter().map(|p| p.0.top + p.2).max().unwrap_or(0) - top;
     let mut img = vec![0u8; (w_ * h * 4) as usize];
-    for (r, iw, ih, src) in [(mr, mw, mh, &mimg), (pr, pw, ph, &pimg)] {
+    for (r, iw, ih, src) in &parts {
         let (ox, oy) = (r.left - left, r.top - top);
-        for y in 0..ih {
+        for y in 0..*ih {
             let d = (((oy + y) * w_ + ox) * 4) as usize;
             let s_ = ((y * iw) * 4) as usize;
             img[d..d + (iw * 4) as usize].copy_from_slice(&src[s_..s_ + (iw * 4) as usize]);

@@ -73,7 +73,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             let d = &mut *(p as *mut Dlg);
             let hdr = &*(lp.0 as *const NMHDR);
-            if let Some(r) = (d.notify)(hwnd, hdr, lp) {
+            if let Some(r) = crate::theme::check_box_draw(hdr, lp).or_else(|| (d.notify)(hwnd, hdr, lp)) {
                 SetWindowLongPtrW(hwnd, WINDOW_LONG_PTR_INDEX(0), r); // DWLP_MSGRESULT
                 return 1;
             }

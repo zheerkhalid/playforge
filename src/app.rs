@@ -214,6 +214,13 @@ pub struct App {
     pub pending_open: Vec<(bool, Vec<String>)>,
     /// Files in a row that failed to open; auto-advance stops at `MAX_ERROR_STREAK`.
     pub error_streak: u32,
+    /// Subtitle files opened together with videos: (the video, or None to match by name; the file).
+    pub open_subs: Vec<(Option<String>, String)>,
+    /// When files last arrived from Explorer, and all of that selection so far.
+    pub burst: Option<(Instant, Vec<String>)>,
+    /// The last click on the video toggled pause (a double click takes that back).
+    pub click_toggled: bool,
+    pub preview: crate::preview::Preview,
 }
 
 static mut APP_PTR: *mut App = std::ptr::null_mut();
@@ -273,6 +280,7 @@ impl App {
         register_class(w!("PlayForgeBar"), Some(crate::bars::bar_proc), HBRUSH::default(), true);
         register_class(w!("PlayForgePanel"), Some(crate::panels::panel_proc), HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _), false);
         register_class(w!("PlayForgeTip"), Some(crate::bars::tip_proc), HBRUSH::default(), false);
+        register_class(w!("PlayForgePreview"), Some(crate::preview::preview_proc), HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0), false);
         crate::dialogs::register_classes();
 
         let mut s = Settings::load();
@@ -352,9 +360,14 @@ impl App {
             pl_shown: None,
             pending_open: Vec::new(),
             error_streak: 0,
+            open_subs: Vec::new(),
+            burst: None,
+            click_toggled: false,
+            preview: Default::default(),
         });
         unsafe { APP_PTR = Box::into_raw(a) };
         let a = app();
+        a.pl.set_shuffle(a.s.shuffle);
         a.create_windows();
         a.init_player();
         a.start_extras();
@@ -364,12 +377,12 @@ impl App {
             if opts.add {
                 a.add_paths(&opts.files, false);
             } else {
-                a.open_paths(&opts.files);
+                a.open_handed_over(&opts.files);
             }
         } else if a.s.remember_playlist && !a.s.last_playlist.is_empty() {
             let items = a.s.last_playlist.clone();
             a.pl.extend(items.iter().map(|p| crate::playlist::Entry::new(p)));
-            a.pl.current = Some(a.s.last_playlist_index.min(items.len() - 1));
+            a.pl.select(a.s.last_playlist_index.min(a.pl.len() - 1));
             a.refresh_playlist_panel();
         }
         if opts.fullscreen || (a.s.fs_on_open && !opts.files.is_empty()) {
@@ -456,8 +469,10 @@ impl App {
             self.taskbar_msg = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
             if have_place && wp.maximized {
                 let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
-            } else if self.screenshot_out.is_some() {
+            } else if self.screenshot_out.is_some() || crate::selftest::active() {
+                // Not in the way of whoever works on this PC meanwhile.
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             } else {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
@@ -775,7 +790,8 @@ impl App {
                     let _ = SetMenu(self.hwnd, None);
                 }
                 self.layout_busy = true;
-                let _ = SetWindowPos(self.hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                let (z, quiet) = if crate::selftest::active() { (HWND_BOTTOM, SWP_NOACTIVATE) } else { (HWND_TOP, SET_WINDOW_POS_FLAGS(0)) };
+                let _ = SetWindowPos(self.hwnd, z, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | quiet);
                 self.layout_busy = false;
             } else {
                 self.fullscreen = false;
@@ -843,18 +859,15 @@ impl App {
             return;
         }
         self.store_position();
-        if !self.fullscreen {
-            unsafe {
-                let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-                if GetWindowPlacement(self.hwnd, &mut wp).is_ok() {
-                    let r = wp.rcNormalPosition;
-                    self.s.window = crate::settings::WinPlace { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top, maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 };
-                }
-            }
+        // In full screen: the place from before it.
+        let mut wp = self.saved_place;
+        if self.fullscreen || unsafe { GetWindowPlacement(self.hwnd, &mut wp) }.is_ok() {
+            let r = wp.rcNormalPosition;
+            self.s.window = crate::settings::WinPlace { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top, maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 };
         }
         if self.s.remember_playlist {
             self.s.last_playlist = self.pl.entries.iter().map(|e| e.path.clone()).collect();
-            self.s.last_playlist_index = self.pl.current.unwrap_or(0);
+            self.s.last_playlist_index = self.pl.current.or(self.pl.next_index(true)).unwrap_or(0);
         } else {
             self.s.last_playlist.clear();
         }
@@ -923,13 +936,6 @@ impl App {
             DragFinish(hdrop);
         }
         if files.is_empty() {
-            return;
-        }
-        // A lone subtitle file is loaded into the current video.
-        if self.st.loaded && files.iter().all(|f| crate::playlist::is_subtitle(f)) {
-            for f in &files {
-                self.load_subtitle(f);
-            }
             return;
         }
         // Dropped on the playlist panel (or with Shift): append.
@@ -1188,7 +1194,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if add {
                     a.add_paths(&lines, false);
                 } else {
-                    a.open_paths(&lines);
+                    a.open_handed_over(&lines);
                 }
             }
             LRESULT(0)
@@ -1225,6 +1231,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        // A demo or self-test never takes files meant for the real player.
+        WM_COPYDATA if a.demo => LRESULT(0),
         WM_COPYDATA => {
             let cds = &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
             if cds.dwData == 0x5046 && !cds.lpData.is_null() {
@@ -1328,8 +1336,18 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            // Windows shuts down or the user signs out: there will be no WM_CLOSE.
+            if wp.0 != 0 {
+                a.save_state();
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             a.save_state();
+            // Its window is destroyed before WM_DESTROY arrives here.
+            a.preview.mpv = None;
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
@@ -1447,12 +1465,19 @@ unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
             if a.video_drag.take().is_some() {
+                let cmd = a.km.by_mouse(MouseTrigger { mods: current_mods(), button: MouseButton::LeftClick });
+                a.click_toggled = cmd == Some(Cmd::PlayPause) && a.st.loaded && !a.st.stopped && !a.st.eof;
                 a.mouse_action(MouseButton::LeftClick);
             }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
             a.video_drag = None;
+            let bound = a.km.by_mouse(MouseTrigger { mods: current_mods(), button: MouseButton::LeftDbl }).is_some();
+            if std::mem::take(&mut a.click_toggled) && bound {
+                // The first click of the two paused or resumed: take that back.
+                a.toggle_pause();
+            }
             a.mouse_action(MouseButton::LeftDbl);
             LRESULT(0)
         }

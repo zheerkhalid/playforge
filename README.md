@@ -14,7 +14,7 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-E02F7A?style=for-the-badge" />
   <img alt="Commands" src="https://img.shields.io/badge/commands-178-FF8A3D?style=for-the-badge" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-28%20%2B%2036%20self--test-2EA44F?style=for-the-badge" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-43%20%2B%2049%20self--test-2EA44F?style=for-the-badge" />
 </p>
 
 <p>
@@ -57,7 +57,7 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
 <td width="50%" valign="top">
 
 ### 🖥️ The classic layout
-- Menu bar (File, View, Play, Navigate, Favorites, Help), seek bar with chapter ticks, control bar with volume, status bar
+- Menu bar (File, View, Play, Navigate, Favorites, Help), seek bar with chapter ticks and a **picture of the scene under the mouse**, control bar with volume, status bar
 - Docked **Playlist**, **Navigation** (chapters), **Information**, **Statistics** and **Subtitles** panels
 - **Minimal / Compact / Normal** views (`1` `2` `3`), caption and menu toggle (`Ctrl+0`)
 - Full screen on any monitor, menu and controls hidden and shown on hover
@@ -87,6 +87,7 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
 - **Secondary subtitles** (two languages at once), style, size, position, delay (`F1` `F2`), encoding (codepages, including Windows-1256)
 - Audio tracks, delay, **boost up to 1000%**, normalising, output device, downmix to stereo or mono, mute
 - Preferred audio and subtitle languages
+- Open or drop a video **together with its subtitle file** and both are used
 
 </td>
 </tr>
@@ -105,6 +106,7 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
 ### 🧰 Extras
 - **Options tree** with 18 pages; settings are one JSON file you can export, import or reset
 - **Portable mode**: settings next to the EXE
+- Select several files in Explorer and open them: they become **one playlist**
 - Properties (`Shift+F10`), live statistics, on-screen messages
 - **Favorites** with saved positions, searchable **playback history**
 - **Web remote** for your phone: off by default, this PC only unless you allow the network (then a token is required)
@@ -117,6 +119,9 @@ The familiar classic layout (menu, seek bar, controls, status bar and docked pan
 ## 🖼️ Screenshots
 
 <table>
+<tr>
+<td align="center"><img src="docs/screenshots/preview.png" alt="A small picture of the scene above the seek bar" /><br/><sub><b>Seek bar picture</b>: the scene under the mouse, before you jump there</sub></td>
+</tr>
 <tr>
 <td align="center"><img src="docs/screenshots/panels.png" alt="Playlist and Information panels" /><br/><sub><b>Docked panels</b>: playlist and file information beside the video, Kurdish subtitle shown right to left</sub></td>
 </tr>
@@ -201,8 +206,8 @@ cargo build --release
 
 The logo and icon are drawn in code at build time (`build.rs` with tiny-skia) and embedded with version info. The C runtime is linked statically. libmpv is loaded at run time (`LoadLibrary`), so the EXE has no link-time dependency on it.
 
-- `cargo test` runs 22 unit tests: key parsing and conflicts, settings, playlists (M3U / PLS / disc folders), history and resume, the association plan (HKCU only, fully reversible), time parsing, and the web remote's host, origin and token checks.
-- `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 39 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the playlist, Stop and Close, a hostile playlist (self-including, cyclic, unsafe protocols, broken files), a long run of unplayable files, every menu, default keys, the association plan and switching between the light and dark themes.
+- `cargo test` runs 43 unit tests: key parsing and conflicts, settings, themes, playlists (M3U / PLS / encodings / disc folders), shuffle, history and resume, the association plan (HKCU only, fully reversible), time parsing, and the web remote's host, origin and token checks.
+- `PlayForge.exe --selftest <folder>` renders test media with FFmpeg into that folder (a 30 s film with two audio tracks, chapters and Kurdish and English subtitles, a second clip and an audio file), opens the real player window and runs 49 checks through mpv's properties: exact seeking, frame step both ways, jumps, chapters, audio and subtitle switching, the Kurdish and Arabic subtitle text, secondary subtitles, delay, speed and pitch, A-B repeat, volume and mute, rotate / flip / zoom, the bundled shaders compiling, screenshots, views, full screen, the picture above the seek bar, double-click, Play at the end, the playlist, Stop, Close and Reopen, subtitles opened with a film, several files from Explorer, a hostile playlist (self-including, cyclic, unsafe protocols, broken files), a long run of unplayable files, every menu, default keys, the association plan and switching between the light and dark themes. It makes no sound.
 - `PlayForge.exe --demo` plays the same generated media (it needs FFmpeg on `PATH`, or falls back to mpv's built-in test pattern). `--demo --screenshot out.png --view panels` saves the window as a PNG (`--theme dark` for the dark theme, `--view menu` with the View menu open); the README screenshots were made this way.
 - `PlayForge.exe --assoc-dry-run` prints every registry change file associations would make, without writing anything.
 - `scripts\package.ps1` builds the release EXE, the portable ZIP and the installer into `dist\` (it honours `CARGO_TARGET_DIR`). Releases are built and attested by GitHub Actions from the version tag (`.github/workflows/release.yml`).
@@ -218,6 +223,7 @@ src/
   menus.rs      menu bar and right-click menu, filled when opened
   bars.rs       seek bar, controls, status bar, logo screen (drawn with tiny-skia)
   theme.rs      light and dark palettes, dark title bar, menus and controls
+  preview.rs    the picture above the seek bar (a second, silent mpv)
   panels.rs     playlist, navigation, info, statistics and subtitle panels
   options.rs    the Options tree, Keys, Formats and Shaders pages
   dialogs.rs    Go To, Open URL, Properties, Favorites, History, About
@@ -240,7 +246,7 @@ src/
 - Web pages such as YouTube need `yt-dlp.exe` next to PlayForge or on `PATH`; it is not included.
 - No DirectShow filters, madVR or EVR renderers, TV tuner / capture devices or subtitle downloading. Rendering is mpv's `gpu-next` (or `gpu`) output.
 - Kurdish and Arabic text inside Windows controls (playlist, panels) is drawn by Windows; on the video it is drawn by libass.
-- Tested automatically on generated media only. Not clicked through by hand for this release: the hardware media keys, the taskbar preview buttons and the Windows media flyout, the web remote from a phone on the network, drag and drop from Explorer, multiple monitors, and the installer (built, not run). File associations were tested only as a dry run; nothing was written to the registry of the development PC.
+- Tested automatically on generated media only. Not clicked through by hand for this release: the hardware media keys, the taskbar preview buttons and the Windows media flyout, the web remote from a phone on the network, drag and drop and several selected files from Explorer (the handling is tested, the clicks are not), multiple monitors, and the installer (built, not run). File associations were tested only as a dry run; nothing was written to the registry of the development PC.
 
 ## 📝 Changelog
 

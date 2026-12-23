@@ -7,6 +7,7 @@ use crate::playlist::{self, Entry};
 use crate::settings::parse_color;
 use crate::win::*;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -37,13 +38,28 @@ const P_ACODEC: u64 = 23;
 const P_DW: u64 = 24;
 const P_DH: u64 = 25;
 
-unsafe extern "C" fn wakeup(data: *mut std::ffi::c_void) {
+pub unsafe extern "C" fn wakeup(data: *mut std::ffi::c_void) {
     let hwnd = HWND(data);
     let _ = PostMessageW(hwnd, WM_MPV, WPARAM(0), LPARAM(0));
 }
 
 /// Files in a row that may fail to open before the playlist stops skipping ahead.
 pub const MAX_ERROR_STREAK: u32 = 25;
+
+/// Files handed over within this time of the last ones belong to the same selection.
+const BURST: Duration = Duration::from_millis(1000);
+
+/// Splits (subtitle files, everything else).
+fn split_subtitles(paths: &[String]) -> (Vec<String>, Vec<String>) {
+    paths.iter().cloned().partition(|p| playlist::is_subtitle(p) && !playlist::is_url(p) && !Path::new(p).is_dir())
+}
+
+/// Is `sub` named after `video` ("Film.mkv" and "Film.en.srt")?
+fn names_match(video: &str, sub: &str) -> bool {
+    let stem = |p: &str| Path::new(p).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (v, s) = (stem(video), stem(sub));
+    !v.is_empty() && s.strip_prefix(&v).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+}
 
 fn yes(b: bool) -> String {
     if b { "yes" } else { "no" }.to_string()
@@ -95,6 +111,10 @@ impl App {
             ("reset-on-next-file", "speed,video-aspect-override,video-zoom,video-pan-x,video-pan-y,ab-loop-a,ab-loop-b".into()),
         ];
         opts.extend(self.mpv_options());
+        if crate::selftest::active() || self.screenshot_out.is_some() {
+            // Tests and captures make no sound.
+            opts.push(("ao", "null".into()));
+        }
         if self.s.log_to_file && !self.demo {
             opts.push(("log-file", crate::settings::settings_dir().join("mpv.log").to_string_lossy().to_string()));
         }
@@ -171,6 +191,8 @@ impl App {
             ("video-sync", s.video_sync.clone()),
             ("interpolation", yes(s.interpolation)),
             ("deband", yes(s.deband)),
+            ("deinterlace", s.deinterlace.clone()),
+            ("stop-screensaver", yes(s.inhibit_sleep)),
             ("scale", s.scale.clone()),
             ("tone-mapping", s.tone_mapping.clone()),
             ("hdr-compute-peak", yes(s.hdr_peak_detect)),
@@ -189,7 +211,7 @@ impl App {
             ("alang", s.audio_lang.clone()),
             ("slang", s.sub_lang.clone()),
             ("sub-auto", s.sub_auto.clone()),
-            ("sub-file-paths", s.sub_paths.replace([',', ':'], ";")),
+            ("sub-file-paths", s.sub_paths.replace(',', ";")),
             ("sub-codepage", if s.sub_codepage.is_empty() { "auto".into() } else { s.sub_codepage.clone() }),
             ("sub-fix-timing", yes(s.sub_fix_timing)),
             ("sub-font", s.sub_font.clone()),
@@ -310,7 +332,16 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let (subs, media) = split_subtitles(paths);
+        if media.is_empty() {
+            // Only subtitles: they belong to the film that is playing.
+            self.add_paths(paths, true);
+            return;
+        }
+        let paths = &media;
         let single_local = paths.len() == 1 && Path::new(&paths[0]).is_file() && playlist::is_media(&paths[0]);
+        let owner = (single_local || (paths.len() == 1 && playlist::is_url(&paths[0]))).then(|| paths[0].clone());
+        self.open_subs = subs.into_iter().map(|s| (owner.clone(), s)).collect();
         self.error_streak = 0;
         self.store_position();
         self.pl.clear();
@@ -342,7 +373,23 @@ impl App {
     /// Appends to the playlist. With `quiet`, does not start playback.
     pub fn add_paths(&mut self, paths: &[String], quiet: bool) {
         let was_empty = self.pl.is_empty();
-        for p in paths {
+        let (subs, paths) = split_subtitles(paths);
+        if !subs.is_empty() {
+            if paths.is_empty() && self.st.loaded {
+                for s in &subs {
+                    self.load_subtitle(s);
+                }
+            } else if paths.is_empty() && self.st.opening {
+                let owner = Some(self.st.path.clone());
+                self.open_subs.extend(subs.into_iter().map(|s| (owner.clone(), s)));
+            } else if paths.is_empty() {
+                self.set_status_msg("Open a video first, then its subtitles");
+            } else {
+                // Each goes with the video of the same name when that one plays.
+                self.open_subs.extend(subs.into_iter().map(|s| (None, s)));
+            }
+        }
+        for p in &paths {
             let path = Path::new(p);
             if path.is_dir() {
                 if let Some(items) = playlist::disc_folder_items(path, self.has_bluray()) {
@@ -355,16 +402,85 @@ impl App {
                     Ok(items) => self.pl.extend(items.into_iter().map(|(f, t)| Entry { path: f, title: t, duration: None })),
                     Err(e) => self.set_status_msg(&format!("Cannot read playlist: {e}")),
                 }
-            } else if playlist::is_subtitle(p) && self.st.loaded {
-                self.load_subtitle(p);
             } else {
                 self.pl.add(p);
             }
         }
         self.refresh_playlist_panel();
         if !quiet && was_empty && !self.pl.is_empty() && !self.st.loaded {
-            self.play_index(0);
+            self.play_index(self.pl.next_index(false).unwrap_or(0));
         }
+    }
+
+    /// Files another PlayForge process handed over. Explorer starts one process for
+    /// each selected file: what arrives right after the last one belongs together.
+    pub fn open_handed_over(&mut self, paths: &[String]) {
+        let now = Instant::now();
+        let together = self.burst.as_ref().is_some_and(|(t, _)| now.duration_since(*t) < BURST);
+        if !together {
+            self.open_paths(paths);
+            self.burst = Some((Instant::now(), paths.to_vec()));
+            return;
+        }
+        let Some((_, mut all)) = self.burst.take() else { return };
+        all.extend(paths.iter().cloned());
+        let (subs, mut media) = split_subtitles(&all);
+        // They arrive in no particular order.
+        media.sort_by(|a, b| playlist::natural_cmp(a, b));
+        media.dedup();
+        let playing = self.pl.current.and_then(|c| self.pl.entries.get(c)).cloned();
+        if media.is_empty() || playing.is_none() {
+            self.open_paths(&all);
+        } else {
+            // What plays goes on playing; only the list around it is made again.
+            self.pl.clear();
+            self.add_paths(&media, true);
+            if let Some(e) = playing {
+                let i = self.pl.entries.iter().position(|x| x.path.eq_ignore_ascii_case(&e.path)).unwrap_or_else(|| {
+                    self.pl.add_entry(e);
+                    self.pl.len() - 1
+                });
+                self.pl.select(i);
+            }
+            let owner = if media.len() == 1 { Some(self.st.path.clone()) } else { None };
+            self.open_subs = subs.into_iter().map(|s| (owner.clone(), s)).collect();
+            if self.st.loaded {
+                self.add_open_subs();
+            }
+            self.refresh_playlist_panel();
+        }
+        self.burst = Some((Instant::now(), all));
+    }
+
+    /// Loads the subtitle files that were opened together with this video.
+    fn add_open_subs(&mut self) {
+        let mut select = true;
+        for (owner, sub) in self.open_subs.clone() {
+            let mine = match &owner {
+                Some(p) => p.eq_ignore_ascii_case(&self.st.path),
+                None => names_match(&self.st.path, &sub),
+            };
+            if !mine {
+                continue;
+            }
+            let there = self.st.tracks.iter().find(|t| t.kind == "sub" && t.external_filename.replace('/', "\\").eq_ignore_ascii_case(&sub.replace('/', "\\"))).map(|t| t.id);
+            let Some(m) = &self.mpv else { return };
+            match there {
+                // mpv found it by itself already.
+                Some(id) if select => {
+                    let _ = m.set_i64("sid", id);
+                }
+                Some(_) => {}
+                None => {
+                    if let Err(e) = m.command(&["sub-add", &sub, if select { "select" } else { "auto" }]) {
+                        self.set_status_msg(&format!("Cannot load subtitle: {e}"));
+                        continue;
+                    }
+                }
+            }
+            select = false;
+        }
+        self.read_tracks();
     }
 
     pub fn has_bluray(&self) -> bool {
@@ -374,7 +490,13 @@ impl App {
     pub fn play_index(&mut self, idx: usize) {
         let Some(e) = self.pl.entries.get(idx).cloned() else { return };
         self.store_position();
-        self.pl.current = Some(idx);
+        self.preview_close();
+        // Until the new file is loaded there is no position to remember for it.
+        self.st.loaded = false;
+        self.st.eof = false;
+        self.st.pos = 0.0;
+        self.st.dur = 0.0;
+        self.pl.select(idx);
         self.st.path = e.path.clone();
         self.st.title = e.title.clone().unwrap_or_default();
         self.st.opening = true;
@@ -389,6 +511,7 @@ impl App {
         self.refresh_playlist_panel();
         self.update_title();
         let Some(m) = &self.mpv else {
+            self.st.opening = false;
             invalidate(self.video);
             return;
         };
@@ -396,6 +519,7 @@ impl App {
         let _ = m.set_flag("pause", !self.s.autoplay && !self.demo);
         if let Err(err) = m.command(&["loadfile", &e.path, "replace"]) {
             self.st.error = Some(err);
+            self.st.opening = false;
         }
         let _ = m.set_str("vf", "");
         if let Some(p) = resume {
@@ -409,7 +533,8 @@ impl App {
 
     /// Saves the current position for "resume" (called often and on close).
     pub fn store_position(&mut self) {
-        if !self.st.loaded || self.st.path.is_empty() || playlist::is_url(&self.st.path) || self.demo || !self.s.keep_history {
+        // Stop rewinds; the position from before it was stored then.
+        if !self.st.loaded || self.st.stopped || self.st.path.is_empty() || playlist::is_url(&self.st.path) || self.demo || !self.s.keep_history {
             return;
         }
         let pos = if self.st.eof { 0.0 } else { self.st.pos };
@@ -420,11 +545,12 @@ impl App {
 
     pub fn close_file(&mut self) {
         self.store_position();
+        self.preview_close();
         if let Some(m) = &self.mpv {
             let _ = m.command(&["stop"]);
         }
         self.st = crate::app::Play { volume: self.st.volume, mute: self.st.mute, speed: 1.0, ..Default::default() };
-        self.pl.current = None;
+        self.pl.unselect();
         self.refresh_playlist_panel();
         crate::panels::refresh_all(self);
         self.update_title();
@@ -457,6 +583,7 @@ impl App {
     // Events
 
     pub fn drain_events(&mut self) {
+        self.preview_events();
         let mut n = 0;
         loop {
             let ev = match &self.mpv {
@@ -531,6 +658,7 @@ impl App {
         if let Some(m) = &self.mpv {
             self.st.title = m.get_str("media-title").unwrap_or_default();
             self.st.dur = m.get_f64("duration").unwrap_or(0.0);
+            self.st.pos = m.get_f64("time-pos").unwrap_or(0.0);
             self.st.fps = m.get_f64("container-fps").unwrap_or(0.0);
             if let Some(p) = m.get_str("path") {
                 if !p.is_empty() {
@@ -551,6 +679,7 @@ impl App {
             self.hist.touch(&path, &title);
         }
         self.read_tracks();
+        self.add_open_subs();
         self.read_chapters();
         self.update_title();
         self.apply_filters();
@@ -771,6 +900,9 @@ impl App {
     }
 
     pub fn seek_abs(&mut self, t: f64, exact: bool) {
+        if !self.st.loaded {
+            return;
+        }
         if let Some(m) = &self.mpv {
             let t = t.max(0.0);
             let _ = m.command(&["seek", &format!("{t:.3}"), if exact { "absolute+exact" } else { "absolute+keyframes" }]);
@@ -869,6 +1001,18 @@ mod tests {
         assert_eq!(parse_time("1h2m3s"), Some(3723.0));
         assert_eq!(parse_time("abc"), None);
         assert_eq!(parse_time(""), None);
+    }
+
+    #[test]
+    fn subtitles_are_told_apart_and_matched() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (subs, media) = split_subtitles(&l(&["C:\\a.mkv", "C:\\a.SRT", "https://x/y.srt", "C:\\b.ass"]));
+        assert_eq!(subs, l(&["C:\\a.SRT", "C:\\b.ass"]));
+        assert_eq!(media, l(&["C:\\a.mkv", "https://x/y.srt"]));
+        assert!(names_match("C:\\Film.mkv", "D:\\film.en.srt"));
+        assert!(names_match("C:\\Film.mkv", "C:\\Film.srt"));
+        assert!(!names_match("C:\\Ep1.mkv", "C:\\Ep10.srt"));
+        assert!(!names_match("C:\\Film.mkv", "C:\\Other.srt"));
     }
 
     #[test]
